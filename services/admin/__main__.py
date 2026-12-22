@@ -129,8 +129,7 @@ def _require_repository(connection: Connection, org_id: UUID, repo_id: UUID) -> 
 
 
 def register_workload(connection: Connection, org_id: UUID, args: argparse.Namespace) -> dict:
-    with args.descriptor.open("rb") as stream:
-        descriptor = parse_json_object(stream.read(MAX_JSON_BYTES + 1))
+    descriptor = parse_json_object(_read(args.descriptor, MAX_JSON_BYTES + 1))
     parse_descriptor(descriptor)
     bundle_digest = args.bundle_digest or digest(descriptor)
     if not is_digest(bundle_digest):
@@ -197,6 +196,14 @@ def create_local_session(connection: Connection, org_id: UUID, args: argparse.Na
     return {"session_token": token}
 
 
+def _read(path: Path, limit: int = -1) -> bytes:
+    """Read a file, or standard input for `-`, which reaches a command inside a container."""
+    if str(path) == "-":
+        return sys.stdin.buffer.read(limit)
+    with path.open("rb") as stream:
+        return stream.read(limit)
+
+
 def _evidence_store(directory: Path | None) -> FilesystemStore:
     # A mistyped path would otherwise be created empty and leave the real objects behind.
     if directory is None or not directory.is_dir():
@@ -211,7 +218,7 @@ def remove_repository(engine: Engine, args: argparse.Namespace) -> dict:
 
 
 def reapply_deletions(engine: Engine, args: argparse.Namespace) -> dict:
-    receipts = read_receipts(args.receipts)
+    receipts = read_receipts(_read(args.receipts).decode("utf-8-sig"))
     return replay_deletions(engine, receipts, _evidence_store(args.evidence_dir))
 
 
@@ -250,7 +257,7 @@ def _parser() -> argparse.ArgumentParser:
     workload = command("register-workload", register_workload)
     workload.add_argument("--repo", type=UUID, required=True)
     workload.add_argument("--key", required=True)
-    workload.add_argument("--descriptor", type=Path, required=True)
+    workload.add_argument("--descriptor", type=Path, required=True, help="JSON file, or - for standard input")
     workload.add_argument("--bundle-digest", help="defaults to the descriptor digest")
     workload.add_argument("--approved-by", type=_positive, required=True)
     workload.add_argument("--default", action="store_true")
@@ -270,7 +277,9 @@ def _parser() -> argparse.ArgumentParser:
     deletion.add_argument("--repo", type=UUID, required=True)
     deletion.add_argument("--reason", type=_reason, required=True)
     replay = command("replay-deletions", reapply_deletions, needs_org=False)
-    replay.add_argument("--receipts", type=Path, required=True, help="deletion receipts, one JSON object per line")
+    replay.add_argument(
+        "--receipts", type=Path, required=True, help="one JSON receipt per line, or - for standard input"
+    )
     for sub in (deletion, replay):
         sub.set_defaults(manages_transactions=True)
         sub.add_argument("--evidence-dir", type=Path, default=os.environ.get("PROOFMERGE_EVIDENCE_DIR"))

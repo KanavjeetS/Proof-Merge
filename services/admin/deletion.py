@@ -10,7 +10,6 @@ so keep the printed receipts outside the database and its backups.
 """
 
 import json
-from pathlib import Path
 from uuid import UUID
 
 from sqlalchemy import Connection, Engine, text
@@ -157,10 +156,10 @@ def delete_repository(engine: Engine, org_id: UUID, repo_id: UUID, reason: str, 
     return receipt
 
 
-def read_receipts(path: Path) -> list[dict]:
+def read_receipts(content: str) -> list[dict]:
     """Parse every line before anything is deleted."""
     receipts = []
-    for number, line in enumerate(path.read_text("utf-8-sig").splitlines(), 1):
+    for number, line in enumerate(content.splitlines(), 1):
         if not line.strip():
             continue
         try:

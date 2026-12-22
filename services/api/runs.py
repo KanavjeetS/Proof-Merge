@@ -210,7 +210,7 @@ def _find_or_queue(connection: Connection, org_id: UUID, access: Access, body: C
         raise Problem(422, "unknown_workload", "That workload does not belong to this repository.")
     manifest = comparison_manifest(
         mode="explicit", github_repository_id=access.github_repository_id, base=body.base, head=body.head,
-        target=None, workload=workload, policy=policy,
+        target=None, workload=dict(workload), policy=dict(policy),
     )
     comparison_digest = digest(manifest)
     connection.execute(_INSERT_COMPARISON, {
