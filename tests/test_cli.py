@@ -70,10 +70,10 @@ class CLITests(unittest.TestCase):
                 self.assertTrue(summary.startswith("pass "))
 
     def test_required_case_absent_from_both_arms_remains_inconclusive(self):
-        orders_base, orders_head, _ = run_lab_with_evidence("orders-empty")
-        support_base, support_head, _ = run_lab_with_evidence("support-vote")
-        evidence = (orders_base + support_base, orders_head + support_head, {})
-        with patch("packages.cli.__main__.run_lab_with_evidence", return_value=evidence):
+        orders_base, orders_head, orders = run_lab_with_evidence("orders-empty")
+        support_base, support_head, support = run_lab_with_evidence("support-vote")
+        partial = (orders_base + support_base, orders_head + support_head, orders | support)
+        with patch("evals.lab.workloads.run_lab_with_evidence", return_value=partial):
             code, summary, _ = self.call("compare", "--demo")
         self.assertEqual(code, 2)
         run_id = summary.splitlines()[0].split()[1]

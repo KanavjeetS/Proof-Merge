@@ -1,45 +1,14 @@
 """Serialization and local storage for the trusted lab."""
 
-import hashlib
-import json
 from pathlib import Path
 from uuid import UUID
 
-SCHEMA = 1
-MAX_JSON_BYTES = 1_048_576
-
-
-def canonical_json(value: object) -> bytes:
-    return json.dumps(
-        value, sort_keys=True, separators=(",", ":"), ensure_ascii=True, allow_nan=False
-    ).encode("ascii")
-
-
-def digest(value: object) -> str:
-    return hashlib.sha256(canonical_json(value)).hexdigest()
-
-
-def _unique_fields(pairs: list[tuple[str, object]]) -> dict[str, object]:
-    fields = {}
-    for key, value in pairs:
-        if key in fields:
-            raise ValueError(f"Duplicate JSON field {key!r}")
-        fields[key] = value
-    return fields
+from packages.core.canonical import MAX_JSON_BYTES, SCHEMA, canonical_json, digest, parse_json_object
 
 
 def read_json(path: Path) -> dict:
     with path.open("rb") as stream:
-        data = stream.read(MAX_JSON_BYTES + 1)
-    if len(data) > MAX_JSON_BYTES:
-        raise ValueError("JSON exceeds the local evidence size limit")
-    try:
-        value = json.loads(data, object_pairs_hook=_unique_fields)
-    except RecursionError:
-        raise ValueError("JSON exceeds the local nesting limit") from None
-    if not isinstance(value, dict):
-        raise ValueError("Expected a JSON object")
-    return value
+        return parse_json_object(stream.read(MAX_JSON_BYTES + 1))
 
 
 def save_run(runs_dir: Path, artifact: dict) -> None:
