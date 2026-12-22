@@ -6,7 +6,7 @@ import { CopyButton, DataTable, Loading, PageHeading, ProblemNotice, VerdictMark
 import { number } from '../lib/format';
 import { orderedTrace, sqlTrace, type Trace } from '../lib/trace';
 import { useLoad } from '../lib/useLoad';
-import { findingSentence, metricName, reasonText } from '../lib/words';
+import { findingSentence, metricName, reasonText, withdrawn } from '../lib/words';
 import { useCurrentRepo } from '../session';
 import { runPath } from './Run';
 
@@ -55,10 +55,19 @@ function Evidence({ detail, run }: { detail: Detail; run: Schemas['RunDetail'] }
   const base = attempts?.base.find((attempt) => attempt.pair === pair);
   const head = attempts?.head.find((attempt) => attempt.pair === pair);
 
+  const stale = withdrawn(run);
+
   return (
     <>
+      {stale ? (
+        <p className="notice">
+          <strong>This result no longer applies to pull request #{run.pull_number}.</strong>{' '}
+          <Link to={runPath(run.id)}>Open the run</Link>
+        </p>
+      ) : null}
+      {!stale && !run.current ? <p className="notice">A newer attempt of this comparison exists.</p> : null}
       <p className="status">
-        <VerdictMark verdict={finding.decision} />
+        <VerdictMark verdict={stale ? null : finding.decision} pending="Out of date" />
         <span>{metricName(finding.metric)}</span>
         <span>Request <code>{finding.case}</code></span>
         <span>Budget {finding.maximum} {finding.unit}, fails from +{finding.minimum_increase}</span>
@@ -66,7 +75,7 @@ function Evidence({ detail, run }: { detail: Detail; run: Schemas['RunDetail'] }
         {finding.input_size != null ? <span>Input size {finding.input_size}</span> : null}
       </p>
       <p className="quiet">{reasonText(finding.reason)}.</p>
-      {run.superseded_by_run_id ? <p className="notice">This run is superseded. <Link to={runPath(run.superseded_by_run_id)}>Open the newer run</Link></p> : null}
+      {!stale && run.superseded_by_run_id ? <p className="notice">This run is superseded. <Link to={runPath(run.superseded_by_run_id)}>Open the newer run</Link></p> : null}
 
       <section aria-labelledby="trace">
         <h2 id="trace">Paired trace for request {finding.case}</h2>
@@ -87,11 +96,16 @@ function Evidence({ detail, run }: { detail: Detail; run: Schemas['RunDetail'] }
               ))}
             </fieldset>
             {base && head ? (
-              <Traces finding={finding} base={base} head={head} />
+              <Traces run={run} finding={finding} base={base} head={head} />
             ) : (
               <p className="notice">Pair {pair} is missing {base ? 'its head' : 'its base'} attempt, so it cannot be compared.</p>
             )}
-            <Attempts rows={[...(base ? [['Base', base] as const] : []), ...(head ? [['Head', head] as const] : [])]} />
+            <Attempts
+              rows={[
+                ...(base ? [{ arm: 'Base', attempt: base, counted: countedIn(run, finding.case, 'base', base) }] : []),
+                ...(head ? [{ arm: 'Head', attempt: head, counted: countedIn(run, finding.case, 'head', head) }] : []),
+              ]}
+            />
           </>
         ) : null}
         <dl className="facts">
@@ -128,11 +142,44 @@ function Evidence({ detail, run }: { detail: Detail; run: Schemas['RunDetail'] }
   );
 }
 
-function Traces({ finding, base, head }: { finding: Detail['finding']; base: Schemas['Attempt']; head: Schemas['Attempt'] }) {
-  const sql = base.sql.length || head.sql.length
+/**
+ * Whether an arm's counts for this pair were recorded. An empty list also stands for "could not be counted",
+ * so only the pair's sample shows that it means zero.
+ */
+function countedIn(run: Schemas['RunDetail'], request: string, arm: 'base' | 'head', attempt: Schemas['Attempt']) {
+  const measured = (metric: string) => run.measurements.find((row) => row.case === request && row.metric === metric);
+  const sampled = (metric: string) => measured(metric)?.[`${arm}_samples`]?.[attempt.pair - 1] != null;
+  return {
+    // A wrong response also leaves the sample empty, but the statements listed then were still counted.
+    sql: attempt.sql.length > 0 || sampled('sql.select.count'),
+    // A model list can be partial, so it counts only with a sample, or when the workload does not measure it.
+    model: measured('inference.attempt.count') ? sampled('inference.attempt.count') : attempt.model.length > 0,
+  };
+}
+
+function Traces(props: {
+  run: Schemas['RunDetail'];
+  finding: Detail['finding'];
+  base: Schemas['Attempt'];
+  head: Schemas['Attempt'];
+}) {
+  const { run, finding, base, head } = props;
+  const counted = {
+    base: countedIn(run, finding.case, 'base', base),
+    head: countedIn(run, finding.case, 'head', head),
+  };
+  /** Say why there are no lanes, unless this kind of work was neither measured nor seen. */
+  const absent = (kind: 'sql' | 'model', metric: string, title: string) => {
+    const seen = base[kind].length || head[kind].length
+      || run.measurements.some((row) => row.case === finding.case && row.metric === metric);
+    if (!seen || (counted.base[kind] && counted.head[kind])) return null;
+    const arms = counted.base[kind] ? 'head' : counted.head[kind] ? 'base' : 'either revision';
+    return <p key={kind} className="notice">{title} were not recorded for {arms} in this pair, so no lanes are drawn.</p>;
+  };
+  const sql = counted.base.sql && counted.head.sql && (base.sql.length || head.sql.length)
     ? sqlTrace(base.sql, head.sql, finding.first_divergence?.fingerprint)
     : null;
-  const model = base.model.length || head.model.length
+  const model = counted.base.model && counted.head.model && (base.model.length || head.model.length)
     ? orderedTrace(base.model.map((call) => call.operation), head.model.map((call) => call.operation))
     : null;
   const sqlPanel = sql ? (
@@ -143,12 +190,12 @@ function Traces({ finding, base, head }: { finding: Detail['finding']; base: Sch
       noun="reads"
       note="Statements both revisions ran come first, then what each ran beyond that. Execution order between queries is not recorded."
     />
-  ) : null;
+  ) : absent('sql', 'sql.select.count', 'SQL reads');
   const modelPanel = model ? (
     <TracePanel key="model" trace={model} title="Model attempts" noun="attempts" note="In the order the attempts were made." />
-  ) : null;
+  ) : absent('model', 'inference.attempt.count', 'Model attempts');
   const panels = finding.metric === 'inference.attempt.count' ? [modelPanel, sqlPanel] : [sqlPanel, modelPanel];
-  if (!sql && !model) return <p>No statements or model attempts were recorded for this pair.</p>;
+  if (!sqlPanel && !modelPanel) return <p>No statements or model attempts were recorded for this pair.</p>;
   return <>{panels}</>;
 }
 
@@ -178,8 +225,10 @@ function TracePanel({ trace, title, noun, note }: { trace: Trace; title: string;
   );
 }
 
-function Attempts({ rows }: { rows: (readonly [string, Schemas['Attempt']])[] }) {
-  const calls = rows.flatMap(([arm, attempt]) => attempt.model.map((call) => ({ arm, ...call })));
+type Outcome = { arm: string; attempt: Schemas['Attempt']; counted: { sql: boolean; model: boolean } };
+
+function Attempts({ rows }: { rows: Outcome[] }) {
+  const calls = rows.flatMap(({ arm, attempt }) => attempt.model.map((call) => ({ arm, ...call })));
   return (
     <>
       <h3>Request outcome</h3>
@@ -187,14 +236,14 @@ function Attempts({ rows }: { rows: (readonly [string, Schemas['Attempt']])[] })
         caption="Request outcome in this pair"
         captionHidden
         rows={rows}
-        rowKey={(row) => row[0]}
+        rowKey={(row) => row.arm}
         columns={[
-          { header: 'Revision', cell: (row) => row[0] },
-          { header: 'HTTP status', numeric: true, cell: (row) => row[1].http_status ?? 'none' },
-          { header: 'Response check', cell: (row) => row[1].oracle === 'ok' ? 'matches expected' : row[1].oracle === 'missing' ? 'not recorded' : `wrong ${row[1].oracle}` },
-          { header: 'SQL reads', numeric: true, cell: (row) => row[1].sql.reduce((sum, item) => sum + item.calls, 0) },
-          { header: 'Model attempts', numeric: true, cell: (row) => row[1].model.length },
-          { header: 'Duration', numeric: true, cell: (row) => row[1].duration_ms == null ? 'not recorded' : `${row[1].duration_ms} ms` },
+          { header: 'Revision', cell: (row) => row.arm },
+          { header: 'HTTP status', numeric: true, cell: (row) => row.attempt.http_status ?? 'none' },
+          { header: 'Response check', cell: ({ attempt }) => attempt.oracle === 'ok' ? 'matches expected' : attempt.oracle === 'missing' ? 'not recorded' : `wrong ${attempt.oracle}` },
+          { header: 'SQL reads', numeric: true, cell: (row) => row.counted.sql ? row.attempt.sql.reduce((sum, item) => sum + item.calls, 0) : 'not recorded' },
+          { header: 'Model attempts', numeric: true, cell: (row) => row.counted.model ? row.attempt.model.length : 'not recorded' },
+          { header: 'Duration', numeric: true, cell: (row) => row.attempt.duration_ms == null ? 'not recorded' : `${row.attempt.duration_ms} ms` },
         ]}
       />
       {calls.length ? (

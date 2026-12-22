@@ -91,7 +91,7 @@ class Demo:
 
     def _seed_history(self) -> None:
         for pull, author, case, days, outcome in reversed(PULLS):
-            run_id, comparison_id, _ = self.case.seed_run(self.repo, pull=pull)
+            run_id, comparison_id, _ = self.case.seed_run(self.repo, pull=pull, check=True)
             self.finish(case, outcome)
             when = datetime.now(UTC) - timedelta(days=days, minutes=pull % 50)
             with self.case.tx() as sql:
@@ -104,7 +104,7 @@ class Demo:
                         made=when, at=when + timedelta(days=1), id=run_id)
         old, _, _ = self.case.seed_run(self.repo, pull=482)
         new = self._id_of(482)
-        cancelled, _, _ = self.case.seed_run(self.repo, pull=463)
+        cancelled, _, _ = self.case.seed_run(self.repo, pull=463, check=True)
         with self.case.tx() as sql:
             sql("UPDATE proofmerge.runs SET state = 'superseded', superseded_by_run_id = :new, "
                 "reason_code = 'superseded_comparison', finished_at = now(), created_at = now() - interval '2 hours' "

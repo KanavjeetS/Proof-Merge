@@ -4,7 +4,7 @@ import { api, toApiError, type Schemas } from '../api/client';
 import { DataTable, Loading, PageHeading, ProblemNotice, Sha, VerdictMark } from '../components/ui';
 import { formatTime, plural } from '../lib/format';
 import { usePoll } from '../lib/usePoll';
-import { ACTIVE, reasonText, stateName } from '../lib/words';
+import { ACTIVE, reasonText, stateName, withdrawn } from '../lib/words';
 import { useCurrentRepo } from '../session';
 
 const FILTERS = ['verdict', 'state', 'enforcement', 'author', 'pull'] as const;
@@ -63,12 +63,7 @@ export function RunsPage() {
               )
             }
             columns={[
-              { header: 'Verdict', cell: (run) => (
-                <Link to={`/runs/${encodeURIComponent(run.id)}`} className="row-link">
-                  <VerdictMark verdict={run.verdict} pending={stateName(run.state)} />
-                  <span className="visually-hidden">, open run {run.pull_number ? `for pull request ${run.pull_number}` : run.head_sha.slice(0, 8)}</span>
-                </Link>
-              ) },
+              { header: 'Verdict', cell: (run) => <VerdictCell run={run} /> },
               { header: 'Pull request', cell: (run) => (
                 <>
                   <span>{run.pull_number ? `#${run.pull_number}` : 'Manual'}</span>
@@ -100,6 +95,24 @@ export function RunsPage() {
           </nav>
         </>
       ) : null}
+    </>
+  );
+}
+
+function VerdictCell({ run }: { run: Schemas['RunSummary'] }) {
+  const stale = withdrawn(run);
+  return (
+    <>
+      <Link to={`/runs/${encodeURIComponent(run.id)}`} className="row-link">
+        <VerdictMark verdict={stale ? null : run.verdict} pending={stale ? 'Out of date' : stateName(run.state)} />
+        <span className="visually-hidden">, open run {run.pull_number ? `for pull request ${run.pull_number}` : run.head_sha.slice(0, 8)}</span>
+      </Link>
+      {stale ? (
+        <span className="quiet block">
+          No longer applies to the pull request.{run.verdict ? ` Recorded verdict: ${run.verdict}.` : ''}
+        </span>
+      ) : null}
+      {!stale && !run.current ? <span className="quiet block">A newer attempt exists.</span> : null}
     </>
   );
 }

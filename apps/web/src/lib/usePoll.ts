@@ -20,7 +20,7 @@ export interface Polled<T> {
 
 const FINAL = new Set([401, 403, 404, 422]);
 
-/** Load a resource, then keep it fresh with conditional requests until it reaches a terminal state. */
+/** Load a resource, then keep it fresh with conditional requests until it is done. Done data is checked again on return to the tab. */
 export function usePoll<T>(
   key: string,
   load: (etag: string | null, signal: AbortSignal) => Promise<Fetched<T>>,
@@ -42,7 +42,8 @@ export function usePoll<T>(
     let data: T | null = null;
     let failures = 0;
     let busy = false;
-    let stopped = false;
+    let done = false;
+    let refused = false;
 
     const schedule = (delay: number) => {
       clearTimeout(timer);
@@ -58,29 +59,29 @@ export function usePoll<T>(
         etag = result.etag ?? etag;
         if (result.data !== undefined) data = result.data;
         setState({ key, data, error: null, updatedAt: Date.now() });
-        stopped = data !== null && callbacks.current.isDone(data);
+        done = data !== null && callbacks.current.isDone(data);
       } catch (caught) {
         if (controller.signal.aborted) return;
         failures += 1;
         const error = asApiError(caught);
-        stopped = FINAL.has(error.status);
+        refused = FINAL.has(error.status);
         setState((previous) => ({
           key,
-          data: previous.key === key && !stopped ? previous.data : null,
+          data: previous.key === key && !refused ? previous.data : null,
           error,
           updatedAt: previous.key === key ? previous.updatedAt : null,
         }));
       } finally {
         busy = false;
       }
-      if (stopped || controller.signal.aborted) return;
+      if (refused || (done && !failures) || controller.signal.aborted) return;
       const delay = failures ? Math.min(INTERVAL * 2 ** failures, MAX_BACKOFF) : INTERVAL;
       schedule(document.hidden ? Math.max(delay, HIDDEN_INTERVAL) : delay);
     };
     const onVisibility = () => {
-      if (stopped || busy) return;
-      if (document.hidden) schedule(HIDDEN_INTERVAL);
-      else schedule(0);
+      if (refused || busy) return;
+      if (!document.hidden) schedule(0);
+      else if (!done) schedule(HIDDEN_INTERVAL);
     };
 
     document.addEventListener('visibilitychange', onVisibility);

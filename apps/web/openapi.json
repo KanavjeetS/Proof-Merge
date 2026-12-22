@@ -362,14 +362,21 @@
       "Decision": {
         "properties": {
           "check_conclusion": {
-            "enum": [
-              "success",
-              "neutral",
-              "failure",
-              "cancelled"
+            "anyOf": [
+              {
+                "enum": [
+                  "success",
+                  "neutral",
+                  "failure",
+                  "cancelled"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
             ],
-            "title": "Check Conclusion",
-            "type": "string"
+            "title": "Check Conclusion"
           },
           "exit_code": {
             "title": "Exit Code",
@@ -1630,6 +1637,10 @@
             "title": "Created At",
             "type": "string"
           },
+          "current": {
+            "title": "Current",
+            "type": "boolean"
+          },
           "decision": {
             "anyOf": [
               {
@@ -1823,6 +1834,7 @@
           "workload_version",
           "enforcement",
           "attempt",
+          "current",
           "parent_run_id",
           "superseded_by_run_id",
           "created_at",
@@ -1900,6 +1912,10 @@
             "format": "date-time",
             "title": "Created At",
             "type": "string"
+          },
+          "current": {
+            "title": "Current",
+            "type": "boolean"
           },
           "enforcement": {
             "enum": [
@@ -2014,6 +2030,7 @@
           "started_at",
           "finished_at",
           "attempt",
+          "current",
           "finding_count"
         ],
         "title": "RunSummary",

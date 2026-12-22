@@ -7,7 +7,7 @@ import { formatTime, number } from '../lib/format';
 import { formatUsd } from '../lib/money';
 import { useAction } from '../lib/useAction';
 import { usePoll } from '../lib/usePoll';
-import { ACTIVE, findingSentence, headline, leadFinding, metricName, reasonText, stateName } from '../lib/words';
+import { ACTIVE, findingSentence, headline, leadFinding, metricName, reasonText, stateName, withdrawn } from '../lib/words';
 import { canMaintain, csrfHeaders, useCurrentRepo, useSession } from '../session';
 
 type Run = Schemas['RunDetail'];
@@ -44,7 +44,7 @@ export function RunPage() {
   const active = run ? ACTIVE.has(run.state) : false;
 
   // Announce a change of state or verdict, never a repeat of what is already on screen.
-  const signature = run ? `${run.id}|${run.state}|${run.verdict}|${run.cancel_requested}` : '';
+  const signature = run ? `${run.id}|${run.state}|${run.verdict}|${run.cancel_requested}|${run.current}` : '';
   const [announced, setAnnounced] = useState({ signature: '', text: '' });
   if (run && announced.signature !== signature) {
     const sameRun = announced.signature.startsWith(`${run.id}|`);
@@ -81,17 +81,27 @@ function Report(props: {
   const expired = run.artifacts.some((artifact) => artifact.expired);
   const scale = Math.max(1, ...run.findings.flatMap((finding) => [finding.base ?? 0, finding.head ?? 0]));
 
+  const stale = withdrawn(run);
+
   return (
     <>
+      {stale ? <Withdrawn run={run} /> : null}
+      {!run.current && !stale ? <p className="notice">A newer attempt of this comparison exists.</p> : null}
       <p className="status">
-        <VerdictMark verdict={run.verdict} pending={stateName(run.state)} />
+        <VerdictMark verdict={stale ? null : run.verdict} pending={stale ? 'Out of date' : stateName(run.state)} />
         <span>{stateName(run.state)}</span>
+        {stale && run.verdict ? <span>Recorded verdict: {run.verdict}</span> : null}
         <span>{run.enforcement === 'enforced' ? 'Enforced check' : 'Advisory check'}</span>
-        {run.decision ? <span>GitHub conclusion: {run.decision.check_conclusion}, exit code {run.decision.exit_code}</span> : null}
+        {run.decision ? (
+          <span>
+            {run.decision.check_conclusion ? `GitHub conclusion: ${run.decision.check_conclusion}, exit code` : 'Exit code'}{' '}
+            {run.decision.exit_code}
+          </span>
+        ) : null}
         <span>{run.coverage ? `Coverage ${run.coverage.observed} of ${run.coverage.required} required checks` : 'Coverage not recorded'}</span>
       </p>
       {run.reason_code ? <p>{reasonText(run.reason_code)}.</p> : null}
-      {run.state === 'superseded' || run.superseded_by_run_id ? (
+      {!stale && (run.state === 'superseded' || run.superseded_by_run_id) ? (
         <p className="notice">
           This run is superseded and its result no longer applies to the pull request.{' '}
           {run.superseded_by_run_id ? <Link to={runPath(run.superseded_by_run_id)}>Open the newer run</Link> : 'The newer run is not recorded.'}
@@ -208,6 +218,18 @@ function Report(props: {
         </section>
       ) : null}
     </>
+  );
+}
+
+function Withdrawn({ run }: { run: Run }) {
+  return (
+    <p className="notice">
+      <strong>This result no longer applies to pull request #{run.pull_number}.</strong>{' '}
+      A newer comparison or attempt replaced it, so it is not what the GitHub check shows.{' '}
+      {run.superseded_by_run_id
+        ? <Link to={runPath(run.superseded_by_run_id)}>Open the newer run</Link>
+        : <Link to={`/repos/${encodeURIComponent(run.repo_id)}?pull=${run.pull_number}`}>See the runs for this pull request</Link>}
+    </p>
   );
 }
 

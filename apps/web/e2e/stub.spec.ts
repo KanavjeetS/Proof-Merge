@@ -106,8 +106,13 @@ const STATES: [string, Parameters<typeof data.run>[0], RegExp, RegExp][] = [
   ['partial and inconclusive', { verdict: 'inconclusive', coverage: { required: 3, observed: 1 }, findings: [],
     missingness: [{ case: 'orders-20', metric: 'sql.select.count', reason: 'missing_pairs', detail: null }] },
     /Inconclusive: 2 of 3 required checks were not measured/, /Coverage is partial/],
-  ['superseded', { state: 'superseded', verdict: null, superseded_by_run_id: NEWER, findings: [], measurements: [] },
-    /Superseded by a newer comparison/, /no longer applies/],
+  ['superseded', { state: 'superseded', verdict: null, current: false, superseded_by_run_id: NEWER, findings: [],
+    measurements: [] }, /no longer applies to pull request #42/, /Open the newer run/],
+  ['withdrawn pass', { current: false, verdict: 'pass', findings: [],
+    decision: { outcome: 'pass', exit_code: 0, check_conclusion: null } },
+    /no longer applies to pull request #42/, /not what the GitHub check shows/],
+  ['replayed manual run', { current: false, pull_number: null },
+    /Head runs 21 reads/, /A newer attempt of this comparison exists/],
   ['cancelled', { state: 'cancelled', verdict: null, findings: [], measurements: [], coverage: null },
     /Cancelled. No verdict was produced/, /cancelled before it produced a verdict/],
   ['failed', { state: 'failed', verdict: 'inconclusive', reason_code: 'app_unavailable', findings: [], measurements: [] },
@@ -127,6 +132,50 @@ for (const [name, over, heading, text] of STATES) {
     await audit(page, name);
   });
 }
+
+test('a withdrawn result shows no success conclusion, on the run, the finding or the list', async ({ page }) => {
+  await stub(page, {
+    [`GET /v1/runs/${RUN}`]: (route) => json(route, data.run({
+      current: false, verdict: 'pass', decision: { outcome: 'pass', exit_code: 0, check_conclusion: null },
+    })),
+    [`GET /v1/repos/${REPO}/runs`]: (route) => json(route, { items: [
+      data.summary({ current: false, verdict: 'pass' }),
+      data.summary({ id: NEWER, current: false, pull_number: null }),
+    ], next_cursor: null }),
+  });
+  await page.goto(RUN_PATH);
+  await expect(page.locator('#main .notice').first()).toContainText('no longer applies');
+  await expect(page.locator('.status')).toContainText('Recorded verdict: pass');
+  await expect(page.locator('.status')).not.toContainText(/GitHub conclusion|success/);
+  await page.goto(FINDING_PATH);
+  await expect(page.locator('#main .notice').first()).toContainText('no longer applies');
+  await page.goto(`/repos/${REPO}`);
+  await expect(page.getByRole('row').filter({ hasText: '#42' })).toContainText('Out of date');
+  await expect(page.getByRole('row').filter({ hasText: '#42' }).locator('.verdict-pass')).toHaveCount(0);
+  await expect(page.getByRole('row').filter({ hasText: 'Manual' })).toContainText('A newer attempt exists');
+  await audit(page, 'withdrawn list');
+});
+
+test('counts that could not be taken say not recorded, not zero', async ({ page }) => {
+  const uncounted = data.finding();
+  uncounted.attempts!.head = uncounted.attempts!.head.map((attempt) => ({ ...attempt, sql: [] }));
+  const samples = { head: null, head_samples: [null, null, null] };
+  await stub(page, {
+    [`GET /v1/runs/${RUN}`]: (route) => json(route, data.run({ measurements: [
+      data.measurement(samples),
+      data.measurement({ ...samples, key: 'orders-20:inference.attempt.count', metric: 'inference.attempt.count' }),
+    ] })),
+    [`GET /v1/runs/${RUN}/findings/${encodeURIComponent(KEY)}`]: (route) => json(route, uncounted),
+  });
+  await page.goto(FINDING_PATH);
+  await expect(page.getByText('SQL reads were not recorded for head')).toBeVisible();
+  await expect(page.getByText('Model attempts were not recorded for head')).toBeVisible();
+  await expect(page.locator('.trace')).toHaveCount(0);
+  const head = page.getByRole('row').filter({ hasText: 'Head' }).filter({ hasText: 'matches expected' });
+  await expect(head.locator('td[data-label="SQL reads"]')).toHaveText('not recorded');
+  await expect(head.locator('td[data-label="Model attempts"]')).toHaveText('not recorded');
+  await audit(page, 'uncounted finding');
+});
 
 const FAILURES: [number, string, RegExp][] = [
   [403, 'insufficient_role', /Your role does not allow this/],

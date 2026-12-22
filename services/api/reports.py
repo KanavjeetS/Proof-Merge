@@ -16,6 +16,7 @@ from .auth import SignedIn
 from .context import Context, context_of
 from .etags import conditional
 from .problems import Problem
+from .runs import with_current
 from .schemas import (
     Artifact,
     Decision,
@@ -32,8 +33,9 @@ from .schemas import (
 router = APIRouter(prefix="/v1", tags=["runs"])
 EvidenceStatus = Literal["available", "expired", "unavailable"]
 
-_RUN = text("""
-    SELECT r.id, r.repo_id, r.state, r.verdict, r.reason_code, r.coverage, r.enforcement, r.attempt,
+_RUN = text(with_current("""
+    SELECT r.id, r.org_id, r.repo_id, r.comparison_id, r.state, r.verdict, r.reason_code, r.coverage, r.enforcement,
+           r.attempt,
            r.parent_run_id, r.superseded_by_run_id, r.created_at, r.started_at, r.finished_at,
            r.cancel_requested_at IS NOT NULL AS cancel_requested, r.measurements, r.missingness, r.usage,
            c.pull_number, c.pull_author AS author, c.mode, c.base_sha, c.head_sha, c.target_sha,
@@ -45,7 +47,7 @@ _RUN = text("""
     JOIN proofmerge.workload_versions AS w
       ON (w.org_id, w.repo_id, w.id) = (c.org_id, c.repo_id, c.workload_version_id)
     WHERE r.org_id = :org_id AND r.repo_id = :repo_id AND r.id = :run_id
-""")
+"""))
 _FINDINGS = text("""
     SELECT evidence FROM proofmerge.findings
     WHERE org_id = :org_id AND repo_id = :repo_id AND run_id = :run_id ORDER BY finding_key
@@ -67,14 +69,16 @@ def _run_scope(connection: Connection, context: Context, user_id: int, run_id: U
     return {"org_id": context.org_id, "repo_id": access.repo_id, "run_id": run_id}
 
 
-def _decision(state: str, verdict: str | None, enforcement: str) -> Decision | None:
+def _decision(state: str, verdict: str | None, enforcement: str, *, withdrawn: bool) -> Decision | None:
+    """A withdrawn result has no conclusion: GitHub no longer shows it for the pull request."""
     if state not in {"complete", "failed", "cancelled", "superseded"}:
         return None
     decision = decide(state, verdict)
     conclusion = decision.enforced if enforcement == "enforced" else decision.advisory
-    return Decision.model_validate(
-        {"outcome": decision.outcome, "exit_code": decision.exit_code, "check_conclusion": conclusion}
-    )
+    return Decision.model_validate({
+        "outcome": decision.outcome, "exit_code": decision.exit_code,
+        "check_conclusion": None if withdrawn else conclusion,
+    })
 
 
 def _usage(stored: dict | None) -> Usage | None:
@@ -100,7 +104,10 @@ def get_run(request: Request, session: SignedIn, run_id: UUID) -> Response:
     summaries.sort(key=lambda item: (-abs(item.delta or 0), item.key))
     detail = RunDetail.model_validate({
         **run,
-        "decision": _decision(run["state"], run["verdict"], run["enforcement"]),
+        "decision": _decision(
+            run["state"], run["verdict"], run["enforcement"],
+            withdrawn=run["pull_number"] is not None and not run["current"],
+        ),
         "revisions": Revisions(mode=run["mode"], base=run["base_sha"], head=run["head_sha"], target=run["target_sha"]),
         "measurements": run["measurements"] or [],
         "missingness": run["missingness"] or [],

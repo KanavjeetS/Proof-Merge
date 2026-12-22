@@ -76,6 +76,7 @@ class RunSummary(BaseModel):
     started_at: Timestamp | None
     finished_at: Timestamp | None
     attempt: int
+    current: bool
     finding_count: int
 
 
@@ -100,7 +101,7 @@ class RunAccepted(BaseModel):
 class Decision(BaseModel):
     outcome: Literal["pass", "fail", "inconclusive", "error", "cancelled"]
     exit_code: int
-    check_conclusion: Literal["success", "neutral", "failure", "cancelled"]
+    check_conclusion: Literal["success", "neutral", "failure", "cancelled"] | None
 
 
 class Revisions(BaseModel):
@@ -202,6 +203,7 @@ class RunDetail(BaseModel):
     workload_version: int
     enforcement: Enforcement
     attempt: int
+    current: bool
     parent_run_id: UUID | None
     superseded_by_run_id: UUID | None
     created_at: Timestamp
