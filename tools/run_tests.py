@@ -36,12 +36,12 @@ def _database_url(url: str, name: str) -> str:
     return make_url(url).set(database=name).render_as_string(hide_password=False)
 
 
-def prepare_template(url: str) -> None:
+def prepare_template(url: str, name: str = TEMPLATE) -> None:
     from sqlalchemy import create_engine
 
-    _admin(url, f"DROP DATABASE IF EXISTS {TEMPLATE} WITH (FORCE)")
-    _admin(url, f"CREATE DATABASE {TEMPLATE}")
-    template_url = _database_url(url, TEMPLATE)
+    _admin(url, f"DROP DATABASE IF EXISTS {name} WITH (FORCE)")
+    _admin(url, f"CREATE DATABASE {name}")
+    template_url = _database_url(url, name)
     engine = create_engine(template_url)
     try:
         with engine.connect() as connection:
