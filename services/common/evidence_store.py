@@ -3,10 +3,11 @@
 import hashlib
 import os
 import re
+import shutil
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Protocol
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 MAX_OBJECT_BYTES = 1_048_576
 _UUID = r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
@@ -68,6 +69,12 @@ class FilesystemStore:
 
     def delete(self, object_key: str) -> None:
         self._path(object_key).unlink(missing_ok=True)
+
+    def delete_repository(self, org_id: UUID, repo_id: UUID) -> None:
+        """Remove every file of one repository, including partial writes that have no object key."""
+        path = self._root / str(org_id) / str(repo_id)
+        if path.exists():
+            shutil.rmtree(path)
 
     def list_objects(self) -> Iterator[tuple[str, float]]:
         """Yield stored keys with their modification times so orphans can be collected."""

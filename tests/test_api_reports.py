@@ -125,3 +125,19 @@ class ReportTests(ApiCase):
         self.assertEqual((body["total_nano_usd"], body["cost_per_successful_task_nano_usd"]), (None, None))
         self.assertEqual((body["attempts"], body["known_usage_fraction"]), (8, 0.75))
         assert_problem(self, self.get(f"{cost}?days=91"), 422, "invalid_request")
+
+    def test_cost_merges_model_counts_and_drops_a_mixed_price_date(self):
+        def arm(models, date):
+            return {"provenance": "simulated", "attempts": 2, "attempts_with_usage": 2, "unknown_attempts": 0,
+                    "successful_tasks": 1, "models": models, "total_nano_usd": 5, "per_success_nano_usd": None,
+                    "priced_as_of": date}
+
+        cost = f"/v1/repos/{self.repo.repo_id}/cost"
+        for head_date, expected in (("2026-01-01", "2026-01-01"), ("2026-02-01", None), (None, None)):
+            usage = {"base": arm({"m": 2}, "2026-01-01"), "head": arm({"m": 1, "n": 1}, head_date)}
+            with self.tx() as sql:
+                sql("UPDATE proofmerge.runs SET usage = CAST(:usage AS jsonb) WHERE id = :id", id=self.run_id,
+                    usage=json.dumps(usage))
+            body = self.get(cost).json()
+            self.assertEqual((body["models"], body["total_nano_usd"], body["priced_as_of"]),
+                             ({"m": 3, "n": 1}, "10", expected))

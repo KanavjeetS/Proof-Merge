@@ -7,6 +7,7 @@ digests are stored.
 import argparse
 import json
 import os
+import re
 import secrets
 import sys
 from pathlib import Path
@@ -19,9 +20,12 @@ from evals.lab.workloads import LAB_KEY, lab_descriptor
 from packages.core.canonical import MAX_JSON_BYTES, SCHEMA, canonical_json, digest, is_digest, parse_json_object
 from packages.core.policy import DEFAULT_POLICY, policy_digest
 from packages.core.workload import parse_descriptor
+from services.admin.deletion import delete_repository, read_receipts, replay_deletions
+from services.admin.errors import AdminError
 from services.api.audit import record_event
 from services.api.auth import create_session, token_digest
 from services.common.database import connect, organization
+from services.common.evidence_store import FilesystemStore
 from services.worker.leases import lock_organization
 
 _REASON = "provisioning"
@@ -46,10 +50,6 @@ _WORKLOAD = text("""
 _DEFAULT_WORKLOAD = text("""
     UPDATE proofmerge.repositories SET default_workload_version_id = :id WHERE org_id = :org_id AND id = :repo_id
 """)
-
-
-class AdminError(Exception):
-    """A request that cannot be carried out, explained for the operator."""
 
 
 def create_org(connection: Connection, org_id: UUID, args: argparse.Namespace) -> dict:
@@ -197,6 +197,30 @@ def create_local_session(connection: Connection, org_id: UUID, args: argparse.Na
     return {"session_token": token}
 
 
+def _evidence_store(directory: Path | None) -> FilesystemStore:
+    # A mistyped path would otherwise be created empty and leave the real objects behind.
+    if directory is None or not directory.is_dir():
+        raise AdminError("Pass --evidence-dir or set PROOFMERGE_EVIDENCE_DIR to the existing evidence directory")
+    return FilesystemStore(directory)
+
+
+def remove_repository(engine: Engine, args: argparse.Namespace) -> dict:
+    if args.org is None:
+        raise AdminError("Pass --org or set PROOFMERGE_ORG_ID")
+    return delete_repository(engine, args.org, args.repo, args.reason, _evidence_store(args.evidence_dir))
+
+
+def reapply_deletions(engine: Engine, args: argparse.Namespace) -> dict:
+    receipts = read_receipts(args.receipts)
+    return replay_deletions(engine, receipts, _evidence_store(args.evidence_dir))
+
+
+def _reason(value: str) -> str:
+    if not re.fullmatch(r"[a-z][a-z0-9_]{0,63}", value):
+        raise argparse.ArgumentTypeError("expected a reason code such as customer_request")
+    return value
+
+
 def _positive(value: str) -> int:
     number = int(value)
     if not 0 < number < 1 << 63:
@@ -241,12 +265,23 @@ def _parser() -> argparse.ArgumentParser:
     session = command("create-session", create_local_session)
     session.add_argument("--github-user-id", type=_positive, required=True)
     session.add_argument("--login", required=True)
+    # These commit in several steps, so they manage their own transactions.
+    deletion = command("delete-repository", remove_repository)
+    deletion.add_argument("--repo", type=UUID, required=True)
+    deletion.add_argument("--reason", type=_reason, required=True)
+    replay = command("replay-deletions", reapply_deletions, needs_org=False)
+    replay.add_argument("--receipts", type=Path, required=True, help="deletion receipts, one JSON object per line")
+    for sub in (deletion, replay):
+        sub.set_defaults(manages_transactions=True)
+        sub.add_argument("--evidence-dir", type=Path, default=os.environ.get("PROOFMERGE_EVIDENCE_DIR"))
     return cli
 
 
 def run(engine: Engine, argv: list[str]) -> dict:
-    """Carry out one command in its own tenant-scoped transaction."""
+    """Carry out one command, normally in its own tenant-scoped transaction."""
     args = _parser().parse_args(argv)
+    if getattr(args, "manages_transactions", False):
+        return args.handler(engine, args)
     org_id = uuid4() if args.command == "create-org" else args.org
     if org_id is None:
         raise AdminError("Pass --org or set PROOFMERGE_ORG_ID")

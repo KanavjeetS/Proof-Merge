@@ -16,12 +16,14 @@ from services.common.evidence_store import EvidenceStore
 
 from .completion import fail_run
 from .leases import Lease, lock_organization
+from .retention import prune_runs
 
 BATCH = 100
 DEADLINE_SECONDS = 15 * 60
 ORPHAN_AGE_SECONDS = 3600
 SESSION_GRACE_DAYS = 7
 AUDIT_DAYS = 180
+RECEIPT_DAYS = 90
 _LOG = logging.getLogger(__name__)
 
 _EXPIRED = text("""
@@ -81,6 +83,20 @@ _AUDIT_EVENTS = text("""
         WHERE org_id = :org_id AND created_at < now() - make_interval(days => :days)
         LIMIT :batch)
 """)
+# Kept: the proof that an installation was deleted, and the receipts that a later
+# unsuspend or re-add compares with a revocation that is still in force.
+_RECEIPTS = text("""
+    DELETE FROM proofmerge.webhook_receipts WHERE org_id = :org_id AND delivery_id IN (
+        SELECT w.delivery_id FROM proofmerge.webhook_receipts AS w
+        WHERE w.org_id = :org_id AND w.processed_at < now() - make_interval(days => :days)
+          AND NOT (w.event_name = 'installation' AND COALESCE(w.action, '') = 'deleted')
+          AND NOT EXISTS (SELECT 1 FROM proofmerge.installations AS i
+                          WHERE i.org_id = w.org_id AND i.id = w.installation_id AND i.revoked_at = w.received_at)
+          AND NOT EXISTS (SELECT 1 FROM proofmerge.repositories AS r
+                          WHERE r.org_id = w.org_id AND r.installation_id = w.installation_id
+                            AND r.revoked_at = w.received_at)
+        LIMIT :batch)
+""")
 
 
 @dataclass(frozen=True, slots=True)
@@ -94,7 +110,7 @@ class Maintenance:
         """Cancellation and deadlines come first, so lease reclaim never requeues those runs."""
         return (
             self.cancel_queued, self.enforce_deadline, self.reclaim_leases,
-            self.expire_artifacts, self.collect_orphans, self.prune_records,
+            self.expire_artifacts, self.collect_orphans, self.prune_runs, self.prune_records,
         )
 
     def cancel_queued(self) -> int:
@@ -147,9 +163,13 @@ class Maintenance:
                 removed += 1
         return removed
 
+    def prune_runs(self) -> int:
+        return prune_runs(self.engine, self.org_id, BATCH)
+
     def prune_records(self) -> int:
         removed = 0
-        for statement, days in ((_SESSIONS, SESSION_GRACE_DAYS), (_AUDIT_EVENTS, AUDIT_DAYS)):
+        for statement, days in ((_SESSIONS, SESSION_GRACE_DAYS), (_AUDIT_EVENTS, AUDIT_DAYS),
+                                (_RECEIPTS, RECEIPT_DAYS)):
             with organization(self.engine, self.org_id) as connection:
                 removed += connection.execute(statement, {"org_id": self.org_id, "days": days, "batch": BATCH}).rowcount
         return removed
