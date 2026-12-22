@@ -30,7 +30,8 @@ Status: accepted. This records choices that the architecture leaves open.
 ## Runs
 
 - A comparison manifest is `{schema, mode, github_repository_id, base, head, target, workload: {key, version, digest},
-  policy_digest, pairs, seed}`. Its canonical SHA-256 is the comparison digest and its deduplication key.
+  policy_version, policy_digest, pairs, seed}`. Its canonical SHA-256 is the comparison digest and its deduplication
+  key. The version is included because enforcement and retention belong to it and not to the document's digest.
 - Creating a run for an existing comparison without a replay returns the latest attempt.
 - A run copies the policy's enforcement mode, so later policy edits do not change its published conclusion.
 - Claiming a run issues a random capability. The database stores only its digest. Heartbeat and completion require it

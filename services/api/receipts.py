@@ -4,7 +4,9 @@ from typing import Literal
 
 from sqlalchemy import Engine, text
 
-from .webhooks import Delivery, PullRequestEvent
+from .webhooks import Delivery, InstallationRepositoriesEvent, PullRequestEvent
+
+MAX_REPOSITORY_IDS = 1000
 
 Disposition = Literal["recorded", "duplicate", "ignored"]
 
@@ -17,11 +19,11 @@ _TENANT = text("SELECT set_config('proofmerge.org_id', :org_id, true)")
 _RECEIPT = text("""
     INSERT INTO proofmerge.webhook_receipts (
         delivery_id, org_id, installation_id, github_repository_id,
-        pull_number, event_name, action
+        pull_number, event_name, action, repository_ids
     )
     VALUES (
         :delivery_id, :org_id, :installation_id, :github_repository_id,
-        :pull_number, :event_name, :action
+        :pull_number, :event_name, :action, :repository_ids
     )
     ON CONFLICT (delivery_id) DO NOTHING
     RETURNING delivery_id
@@ -56,6 +58,15 @@ class ReceiptRecorder:
                     "pull_number": pull_request.number if pull_request else None,
                     "event_name": delivery.event_name,
                     "action": event.action,
+                    "repository_ids": _changed_repositories(event),
                 },
             ).scalar_one_or_none()
         return "recorded" if inserted is not None else "duplicate"
+
+
+def _changed_repositories(event: object) -> list[int] | None:
+    """Keep only the IDs the action is about, bounded by the receipt's column limit."""
+    if not isinstance(event, InstallationRepositoriesEvent):
+        return None
+    changed = event.repositories_added if event.action == "added" else event.repositories_removed
+    return list(changed[:MAX_REPOSITORY_IDS])
