@@ -75,3 +75,22 @@ class ReceiptRecorderTests(unittest.TestCase):
             record(Delivery(uuid4(), "installation", InstallationEvent("created", 1, None))),
             "ignored",
         )
+
+    def test_repository_changes_keep_the_bounded_ids_for_their_action(self):
+        from services.api.receipts import ReceiptRecorder
+        from services.api.webhooks import Delivery, InstallationRepositoriesEvent
+
+        record = ReceiptRecorder(self.webhook)
+        for action, added, removed, expected in (
+            ("added", (5, 6), (), [5, 6]),
+            ("removed", (), tuple(range(1, 1202)), list(range(1, 1001))),
+        ):
+            event = InstallationRepositoriesEvent(action, self.github_installation, "selected", added, removed)
+            delivery = Delivery(uuid4(), "installation_repositories", event)
+            self.assertEqual(record(delivery), "recorded")
+            with self.admin.begin() as connection:
+                stored = connection.execute(
+                    self.text("SELECT repository_ids FROM proofmerge.webhook_receipts WHERE delivery_id = :id"),
+                    {"id": delivery.delivery_id},
+                ).scalar_one()
+            self.assertEqual(stored, expected)
