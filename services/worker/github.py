@@ -148,8 +148,9 @@ class GitHubApp:
         except (KeyError, TypeError, ValueError):
             raise Transient("GitHub returned an unexpected comparison") from None
 
-    def find_check_run(self, target: Target, head_sha: str, name: str, external_id: str) -> CheckRun | None:
-        """Look up this app's check by the identifier we assigned, across all its runs for the commit."""
+    def check_runs(self, target: Target, head_sha: str, name: str) -> list[CheckRun]:
+        """List this app's checks of one name on the commit, including older ones."""
+        found: list[CheckRun] = []
         for page in range(1, _CHECK_PAGES + 1):
             data = self._repo_call(
                 target,
@@ -161,11 +162,9 @@ class GitHubApp:
                 runs = [CheckRun(int(run["id"]), str(run.get("external_id") or "")) for run in data["check_runs"]]
             except (KeyError, TypeError, ValueError, AttributeError):
                 raise Transient("GitHub returned an unexpected check run list") from None
-            for run in runs:
-                if run.external_id == external_id:
-                    return run
+            found += runs
             if len(runs) < 100:
-                return None
+                return found
         raise Transient("Too many check runs to reconcile")
 
     def create_check_run(self, target: Target, fields: dict) -> int:

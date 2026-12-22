@@ -30,7 +30,7 @@ class CreateRunTests(ApiCase):
         workload = self.rows("SELECT * FROM proofmerge.workload_versions WHERE id = :id", id=self.repo.workload_id)[0]
         self.assertEqual(row["manifest"], {
             "schema": 1, "mode": "explicit", "github_repository_id": self.repo.github_repository_id,
-            "base": BASE, "head": HEAD, "target": None,
+            "base": BASE, "head": HEAD, "target": None, "fork": None,
             "workload": {"key": workload["workload_key"], "version": 1, "digest": workload["bundle_digest"]},
             "policy_version": 1, "policy_digest": policy_digest(DEFAULT_POLICY), "pairs": 3, "seed": 0,
         })

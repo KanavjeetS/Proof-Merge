@@ -13,7 +13,7 @@ from .github import RateLimited
 
 IN_FLIGHT = "in_flight"
 CLAIM_SECONDS = 300
-_MAX_AGE_SECONDS = 3 * 86_400
+_RATE_LIMIT_ALLOWANCE = 5
 
 _AUDIT = text("""
     INSERT INTO proofmerge.audit_events (org_id, repo_id, actor_kind, action, resource_id, reason_code)
@@ -29,12 +29,14 @@ def audit(
     })
 
 
-def retry_delay(error: Exception, attempts: int, age: float, *, limit: int, cap: int) -> float | None:
+def retry_delay(error: Exception, attempts: int, *, limit: int, cap: int) -> float | None:
     """Return the jittered wait before the next attempt, or None to give up.
 
-    A rate limit says nothing about the request, so only its age can end it.
+    A rate limit says nothing about the request, so it is allowed many more attempts.
     """
-    if age > _MAX_AGE_SECONDS or (attempts >= limit and not isinstance(error, RateLimited)):
+    if isinstance(error, RateLimited):
+        limit *= _RATE_LIMIT_ALLOWANCE
+    if attempts >= limit:
         return None
     delay = min(cap, 15 * 2 ** min(attempts - 1, 12)) * (0.5 + secrets.randbelow(1000) / 1000)
     if isinstance(error, RateLimited):

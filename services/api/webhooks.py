@@ -14,7 +14,7 @@ _SIGNATURE = re.compile(r"sha256=[0-9a-f]{64}")
 _SHA = re.compile(r"[0-9a-f]{40}")
 _BRANCH_FORBIDDEN = re.compile(r"[\x00-\x20\x7f~^:?*\[\\]")
 _ACTIONS = {
-    "pull_request": frozenset({"opened", "reopened", "synchronize"}),
+    "pull_request": frozenset({"opened", "reopened", "synchronize", "edited"}),
     "installation": frozenset(
         {"created", "deleted", "suspend", "unsuspend", "new_permissions_accepted"}
     ),
@@ -243,6 +243,10 @@ def decode_delivery(
     if not isinstance(action, str) or not _EVENT_NAME.fullmatch(action):
         raise _invalid_payload()
     if action not in _ACTIONS[event]:
+        return Delivery(delivery_id, event)
+    # An edit matters only when it retargets the pull request; titles and descriptions change nothing.
+    changes = payload.get("changes")
+    if action == "edited" and not (isinstance(changes, dict) and changes.get("base")):
         return Delivery(delivery_id, event)
 
     installation_id = _object_id(payload.get("installation"))

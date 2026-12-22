@@ -89,7 +89,7 @@ class IntakeTests(WorkerCase):
         comparison = self.table("comparisons")[0]
         self.assertEqual(comparison["manifest"], {
             "schema": 1, "mode": "merge_base", "github_repository_id": self.repo.github_repository_id,
-            "base": "b" * 40, "head": HEAD, "target": "c" * 40,
+            "base": "b" * 40, "head": HEAD, "target": "c" * 40, "fork": True,
             "workload": comparison["manifest"]["workload"], "policy_version": 1,
             "policy_digest": comparison["manifest"]["policy_digest"], "pairs": 3, "seed": 0,
         })
