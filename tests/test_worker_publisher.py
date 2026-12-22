@@ -1,5 +1,6 @@
 import unittest
 from concurrent.futures import ThreadPoolExecutor
+from uuid import uuid4
 
 try:
     import httpx
@@ -71,25 +72,28 @@ class PublisherTests(WorkerCase):
         self.drain(self.publisher.deliver_next)
         self.publish()
         self.assertEqual((self.check()["status"], self.check()["conclusion"]), ("completed", "success"))
-        self.assertEqual(self.github.calls("PATCH", "/check-runs/"), [])
+
+    def conclusions(self):
+        return [(check["head_sha"], check["conclusion"]) for _, check in sorted(self.github.checks.items())]
 
     def test_a_head_that_moved_before_publication_cannot_pass(self):
         self.finish(self.run_id)
         self.open_pull(NEXT_HEAD)
         self.publish()
-        self.assertEqual(self.check()["conclusion"], "cancelled")
+        self.assertEqual(self.conclusions(), [(HEAD, "cancelled"), (NEXT_HEAD, None)])
+        self.assertEqual([run["state"] for run in self.runs()], ["complete", "queued"])
 
-    def test_a_newer_attempt_withdraws_the_older_pass(self):
+    def test_a_pending_newer_attempt_hides_the_older_pass(self):
         self.finish(self.run_id)
         with self.tx() as sql:
             sql("INSERT INTO proofmerge.runs (org_id, repo_id, comparison_id, attempt, parent_run_id) "
                 "SELECT org_id, repo_id, comparison_id, 2, id FROM proofmerge.runs WHERE id = :id", id=self.run_id)
         self.publish()
-        self.assertEqual(self.check()["conclusion"], "cancelled")
+        self.assertEqual((self.check()["status"], self.check()["conclusion"]), ("queued", None))
 
     def test_the_head_must_be_readable_before_a_success(self):
         self.finish(self.run_id)
-        self.github.fail("GET", "/pulls/", httpx.Response(500))
+        self.github.fail("GET", "/pulls/", httpx.Response(500), httpx.Response(500))
         self.publish()
         self.assertEqual(self.github.checks, {})
         self.publish()
@@ -118,7 +122,7 @@ class PublisherTests(WorkerCase):
         row = self.table("publication_outbox")[0]
         self.assertEqual(row["last_error_code"], "abandoned_github_rejected")
         self.assertIsNotNone(row["delivered_at"])
-        self.assertEqual(self.table("audit_events")[0]["action"], "publication.abandoned")
+        self.assertIn("publication.abandoned", [row["action"] for row in self.table("audit_events")])
 
     def test_a_revoked_installation_is_not_called(self):
         with self.tx() as sql:
@@ -127,6 +131,89 @@ class PublisherTests(WorkerCase):
         self.publish()
         self.assertEqual(len(self.github.requests), sent)
         self.assertEqual(self.table("publication_outbox")[0]["last_error_code"], "installation_revoked")
+
+
+@requires_database
+class CurrentComparisonTests(WorkerCase):
+    """Only what the pull request is now may pass, however often its history is replayed."""
+
+    def setUp(self):
+        super().setUp()
+        self.arrive("opened")
+        self.first = self.runs()[0]["id"]
+
+    def arrive(self, action="synchronize"):
+        self.receive(action=action)
+        self.drain(self.intake.process_next)
+
+    def publish(self):
+        self.due()
+        self.drain(self.publisher.deliver_next)
+
+    def complete(self, run_id, verdict="pass"):
+        self.finish(run_id, "complete", verdict)
+        self.publish()
+
+    def conclusions(self):
+        return [check["conclusion"] for _, check in sorted(self.github.checks.items())]
+
+    def retarget(self):
+        self.github.merge_base = "d" * 40
+        self.open_pull(HEAD, base="e" * 40)
+
+    def test_retargeting_withdraws_the_pass_on_the_same_head(self):
+        self.complete(self.first)
+        self.retarget()
+        self.arrive("edited")
+        self.publish()
+        self.assertEqual(self.conclusions(), ["cancelled", None])
+        self.complete(self.runs()[-1]["id"], "fail")
+        self.assertEqual(self.conclusions(), ["neutral", "neutral"], "Every check on the commit must agree")
+
+    def test_a_moved_merge_base_without_an_event_is_caught_and_requeued(self):
+        self.publish()
+        self.retarget()
+        self.complete(self.first)
+        self.assertEqual(self.conclusions(), ["cancelled", None])
+        self.assertEqual([run["state"] for run in self.runs()], ["complete", "queued"])
+
+    def test_a_moving_target_tip_keeps_the_result(self):
+        self.open_pull(HEAD, base="e" * 40)
+        self.complete(self.first)
+        self.assertEqual(self.conclusions(), ["success"])
+        self.assertEqual(len(self.runs()), 1)
+
+    def test_replaying_an_older_comparison_cannot_override_the_newest(self):
+        self.complete(self.first)
+        self.retarget()
+        self.arrive("edited")
+        self.complete(self.runs()[-1]["id"], "fail")
+        replay = uuid4()
+        with self.tx() as sql:
+            sql("INSERT INTO proofmerge.runs (org_id, repo_id, id, comparison_id, attempt, parent_run_id) "
+                "SELECT org_id, repo_id, :replay, comparison_id, 2, id FROM proofmerge.runs WHERE id = :id",
+                replay=replay, id=self.first)
+        self.complete(replay)
+        self.assertEqual(self.conclusions(), ["neutral", "neutral"])
+
+    def test_a_returning_head_shows_its_real_result_again(self):
+        self.finish(self.first)
+        self.open_pull(NEXT_HEAD)
+        self.publish()
+        self.assertEqual(self.conclusions(), ["cancelled", None], "Withdrawn, and the new head is queued")
+        self.open_pull(HEAD)
+        self.arrive()
+        self.publish()
+        self.assertEqual(self.conclusions(), ["success", "cancelled"])
+        self.assertEqual(len(self.runs()), 2)
+
+    def test_a_delivery_overtaken_by_intake_is_repeated(self):
+        self.finish(self.first)
+        self.github.before("POST", "/check-runs$", self.arrive)
+        self.drain(self.publisher.deliver_next)
+        self.assertEqual(len(self.github.calls("POST", "/check-runs$")), 1)
+        self.assertEqual(self.conclusions(), ["success"])
+        self.assertTrue(all(row["delivered_at"] for row in self.table("publication_outbox")))
 
 
 @requires_database

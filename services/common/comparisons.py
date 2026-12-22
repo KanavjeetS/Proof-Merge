@@ -18,11 +18,13 @@ def comparison_manifest(
     target: str | None,
     workload: Mapping[str, Any],
     policy: Mapping[str, Any],
+    fork: bool | None = None,
 ) -> dict[str, Any]:
     """Return the manifest whose canonical digest deduplicates comparisons.
 
     The policy version is part of the identity because enforcement and retention live on the version, outside the
-    policy document's own digest. Changing either must lead to a new comparison.
+    policy document's own digest. Changing either must lead to a new comparison. `fork` says whether the head comes
+    from another repository. It is None when a person named the commits, and the runner then checks the branch itself.
     """
     return {
         "schema": SCHEMA,
@@ -31,6 +33,7 @@ def comparison_manifest(
         "base": base,
         "head": head,
         "target": target,
+        "fork": fork,
         "workload": {
             "key": workload["workload_key"], "version": workload["version"], "digest": workload["bundle_digest"],
         },

@@ -29,10 +29,14 @@ Status: accepted. This records choices that the architecture leaves open.
 
 ## Runs
 
-- A comparison manifest is `{schema, mode, github_repository_id, base, head, target, workload: {key, version, digest},
+- A comparison manifest is `{schema, mode, github_repository_id, base, head, target, fork, workload: {key, version, digest},
   policy_version, policy_digest, pairs, seed}`. Its canonical SHA-256 is the comparison digest and its deduplication
   key. The version is included because enforcement and retention belong to it and not to the document's digest.
 - Creating a run for an existing comparison without a replay returns the latest attempt.
+- Only the comparison the worker last selected for a pull request can publish success, and every ProofMerge check of
+  that pull request on the head commit shows its state or cancelled. GitHub attaches checks to a commit, so two pull
+  requests with the same head commit but different targets share one result. This is
+  a known limitation.
 - A run copies the policy's enforcement mode, so later policy edits do not change its published conclusion.
 - Claiming a run issues a random capability. The database stores only its digest. Heartbeat and completion require it
   together with the current generation.
@@ -47,3 +51,11 @@ Status: accepted. This records choices that the architecture leaves open.
 
 Artifacts use the policy's retention (14 days by default). The worker deletes the object first and then sets
 `deleted_at`. The row remains as the deletion receipt. Audit events are kept for 180 days.
+
+Run summaries, findings and webhook receipts are kept for 90 days. The unit for runs is one comparison: a replay links to
+its parent attempt, so earlier attempts are kept until the newest one has expired. Receipts that prove an uninstall, or
+that a revocation still in force refers to, are never pruned.
+
+`delete-repository` revokes access, removes the evidence and then removes the rows. Its receipt has no foreign key to the
+repository and must also be kept outside the database, because `replay-deletions` needs it after a restore. Audit events
+stay for their 180 days but no longer name the repository.

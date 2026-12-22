@@ -50,8 +50,7 @@ _CLAIM = text("""
         LIMIT 1
         FOR UPDATE OF r SKIP LOCKED)
     RETURNING w.delivery_id, w.installation_id, w.github_repository_id, w.pull_number, w.event_name,
-              w.action, w.repository_ids, w.received_at, w.attempts,
-              EXTRACT(EPOCH FROM clock_timestamp() - w.received_at) AS age
+              w.action, w.repository_ids, w.received_at, w.attempts
 """)
 _HELD = text("""
     SELECT 1 FROM proofmerge.webhook_receipts
@@ -96,7 +95,7 @@ _COMPARISON = text("""
 _CHECK = text("""
     INSERT INTO proofmerge.check_runs (org_id, repo_id, comparison_id)
     VALUES (:org_id, :repo_id, :comparison_id)
-    ON CONFLICT (org_id, repo_id, comparison_id) DO NOTHING
+    ON CONFLICT (org_id, repo_id, comparison_id) DO UPDATE SET selected_at = clock_timestamp()
 """)
 _LATEST = text("""
     SELECT id, attempt, state FROM proofmerge.runs
@@ -107,10 +106,16 @@ _INSERT_RUN = text("""
     INSERT INTO proofmerge.runs (org_id, repo_id, id, comparison_id, attempt, parent_run_id, enforcement)
     VALUES (:org_id, :repo_id, :run_id, :comparison_id, :attempt, :parent, :enforcement)
 """)
+# A comparison can become current again after its result was withdrawn, so a delivered intent is re-armed.
+# For one in flight, the attempt count changes so that the older delivery cannot mark it done.
 _OUTBOX = text("""
-    INSERT INTO proofmerge.publication_outbox (org_id, repo_id, comparison_id, run_id, event_kind)
+    INSERT INTO proofmerge.publication_outbox AS o (org_id, repo_id, comparison_id, run_id, event_kind)
     VALUES (:org_id, :repo_id, :comparison_id, :run_id, :kind)
-    ON CONFLICT (org_id, repo_id, run_id, event_kind) DO NOTHING
+    ON CONFLICT (org_id, repo_id, run_id, event_kind) DO UPDATE SET
+        delivered_at = NULL,
+        attempts = CASE WHEN o.last_error_code = :in_flight THEN o.attempts + 1 ELSE 0 END,
+        available_at = CASE WHEN o.last_error_code = :in_flight THEN o.available_at ELSE clock_timestamp() END,
+        last_error_code = CASE WHEN o.last_error_code = :in_flight THEN o.last_error_code END
 """)
 _OBSOLETE = text("""
     SELECT r.id AS run_id, r.comparison_id
@@ -166,6 +171,23 @@ class Intake:
                 apply_access_change(connection, self.org_id, receipt)
                 self._done(connection, receipt)
 
+    def reschedule(self, installation_id: UUID, github_repository_id: int, number: int) -> None:
+        """Queue work for the pull request as it is now, when no webhook announced the change."""
+        source = {"installation_id": installation_id, "github_repository_id": github_repository_id}
+        with organization(self.engine, self.org_id) as connection:
+            repository = self._repository(connection, source)
+        if _refusal(repository):
+            return
+        assert repository is not None
+        pull, merge_base = self._read(repository, number)
+        if merge_base is None:
+            return
+        with organization(self.engine, self.org_id) as connection:
+            lock_organization(connection, self.org_id)
+            current = self._repository(connection, source)
+            if current is not None and not _refusal(current):
+                self._schedule(connection, current, number, pull, merge_base)
+
     def _pull_request(self, receipt: dict) -> None:
         with organization(self.engine, self.org_id) as connection:
             repository = self._repository(connection, receipt)
@@ -174,16 +196,8 @@ class Intake:
                 self._skip(connection, receipt, repository, reason)
                 return
         assert repository is not None
-        target = Target(
-            repository["github_installation_id"], repository["github_repository_id"], repository["full_name"]
-        )
         try:
-            pull = self.github.pull_request(target, receipt["pull_number"])
-            if pull.base_repository_id != target.repository_id:
-                raise NotFound("The pull request belongs to another repository")
-            merge_base = (
-                self.github.merge_base(target, pull.base_sha, pull.head_sha) if pull.state == "open" else None
-            )
+            pull, merge_base = self._read(repository, receipt["pull_number"])
         except NotFound:
             with organization(self.engine, self.org_id) as connection:
                 self._skip(connection, receipt, repository, "github_not_found")
@@ -203,6 +217,18 @@ class Intake:
                 self._schedule(connection, current, receipt["pull_number"], pull, merge_base)
             self._done(connection, receipt)
 
+    def _read(self, repository: dict, number: int) -> tuple[PullRequest, str | None]:
+        """Read the pull request and, while it is open, its merge base."""
+        target = Target(
+            repository["github_installation_id"], repository["github_repository_id"], repository["full_name"]
+        )
+        pull = self.github.pull_request(target, number)
+        if pull.base_repository_id != target.repository_id:
+            raise NotFound("The pull request belongs to another repository")
+        if pull.state != "open":
+            return pull, None
+        return pull, self.github.merge_base(target, pull.base_sha, pull.head_sha)
+
     def _schedule(
         self, connection: Connection, repository: dict, number: int, pull: PullRequest, merge_base: str
     ) -> None:
@@ -214,6 +240,7 @@ class Intake:
                 "bundle_digest": repository["bundle_digest"],
             },
             policy={"version": repository["policy_version"], "digest": repository["policy_digest"]},
+            fork=pull.fork,
         )
         scope: dict[str, Any] = {"org_id": self.org_id, "repo_id": repository["repo_id"]}
         author = pull.author if pull.author and _LOGIN.fullmatch(pull.author) else None
@@ -224,6 +251,7 @@ class Intake:
         })
         comparison_id = connection.execute(_COMPARISON, {**scope, "digest": digest(manifest)}).scalar_one()
         scope["comparison_id"] = comparison_id
+        # The publisher treats the comparison selected last as the pull request's current one.
         connection.execute(_CHECK, scope)
         latest = connection.execute(_LATEST, scope).mappings().one_or_none()
         if latest is None or latest["state"] == "superseded":
@@ -238,7 +266,7 @@ class Intake:
             run_id = latest["id"]
             live = latest["state"] in {"queued", "leased", "running", "analyzing"}
             kind = "check_queued" if live else "check_finalized"
-        connection.execute(_OUTBOX, {**scope, "run_id": run_id, "kind": kind})
+        connection.execute(_OUTBOX, {**scope, "run_id": run_id, "kind": kind, "in_flight": IN_FLIGHT})
         obsolete = connection.execute(_OBSOLETE, {**scope, "pull_number": number}).mappings().all()
         for row in obsolete:
             values = {**scope, "run_id": row["run_id"], "comparison_id": row["comparison_id"]}
@@ -275,7 +303,7 @@ class Intake:
     def _failed(self, receipt: dict, error: Exception) -> None:
         code = error.code if isinstance(error, GitHubError) else "internal_error"
         delay = retry_delay(
-            error, receipt["attempts"], float(receipt["age"]), limit=MAX_ATTEMPTS, cap=BACKOFF_CAP_SECONDS
+            error, receipt["attempts"], limit=MAX_ATTEMPTS, cap=BACKOFF_CAP_SECONDS
         )
         _LOG.warning("receipt processing failed", extra={"reason": code, "error_type": type(error).__name__})
         with organization(self.engine, self.org_id) as connection:
