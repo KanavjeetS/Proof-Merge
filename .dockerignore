@@ -1,0 +1,12 @@
+**
+!packages/**
+!services/**
+!evals/**
+!infra/migrations/**
+!apps/web/**
+!pyproject.toml
+!README.md
+**/__pycache__
+**/node_modules
+**/dist
+**/*.egg-info

@@ -46,6 +46,11 @@ Status: accepted. This records choices that the architecture leaves open.
 - Completion stores state, findings, the artifact row, usage and the outbox intent in one transaction. The evidence
   object is written first, and the worker removes objects that no row references.
 - An outbox intent exists only when the comparison already has a `check_runs` row.
+- A sample must equal what its own recorded attempts add up to. Evidence that contradicts itself is rejected.
+- A policy cannot relax the correctness budget. Wrong answers never pass.
+- A run is `current` when it is the latest attempt of its comparison and, for a pull request, of the comparison selected
+  last. A pull request run that is not current keeps its verdict but reports no `check_conclusion`, because GitHub no
+  longer shows it.
 
 ## Retention
 
@@ -53,7 +58,8 @@ Artifacts use the policy's retention (14 days by default). The worker deletes th
 `deleted_at`. The row remains as the deletion receipt. Audit events are kept for 180 days.
 
 Run summaries, findings and webhook receipts are kept for 90 days. The unit for runs is one comparison: a replay links to
-its parent attempt, so earlier attempts are kept until the newest one has expired. Receipts that prove an uninstall, or
+its parent attempt, so earlier attempts are kept until the newest one has expired. A pull request's current comparison
+outlives its older ones, because removing it first would make an older result current again. Receipts that prove an uninstall, or
 that a revocation still in force refers to, are never pruned.
 
 `delete-repository` revokes access, removes the evidence and then removes the rows. Its receipt has no foreign key to the

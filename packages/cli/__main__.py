@@ -11,7 +11,7 @@ from uuid import uuid4
 from evals.lab.workloads import CASES
 from packages.core.policy import DECISIONS, DEFAULT_POLICY, decide
 
-from . import lab
+from . import lab, revisions
 from .artifacts import SCHEMA, canonical_json, digest, load_run, read_json, save_run
 from .render import render_markdown, render_pytest
 
@@ -36,23 +36,41 @@ def parser() -> argparse.ArgumentParser:
     comparison.add_argument("--demo", action="store_true", help="Run bundled synthetic workloads")
     comparison.add_argument("--base", help="Full base commit ID")
     comparison.add_argument("--head", help="Full head commit ID")
-    comparison.add_argument("--case", choices=CASES)
+    comparison.add_argument("--case")
     comparison.add_argument("--policy", type=Path)
+    _revision_options(comparison)
+    comparison.add_argument("--mode", choices=("merge-base", "explicit"), default="merge-base",
+                            help="Compare the head with its merge base (default) or with the exact base")
+
+    verify = commands.add_parser("verify-patch", help="Compare a new head with the original base of a failed run")
+    verify.add_argument("run")
+    verify.add_argument("--head", required=True, help="Full commit ID of the patched revision")
+    _revision_options(verify)
 
     pin = commands.add_parser("pin", help="Pin commit metadata without checking out source")
     pin.add_argument("--repo", type=Path, default=Path("."))
     pin.add_argument("--base", required=True)
     pin.add_argument("--head", required=True)
 
+    workload = commands.add_parser("workload", help="Validate a workload bundle and print its descriptor")
+    workload.add_argument("bundle", type=Path)
+
     replay = commands.add_parser("replay", help="Run a pinned case again")
     replay.add_argument("run")
     replay.add_argument("--case", required=True)
+    _revision_options(replay)
 
     export = commands.add_parser("export", help="Write stored evidence to stdout")
     export.add_argument("run")
     export.add_argument("--format", choices=("json", "markdown", "pytest"), default="json")
     export.add_argument("--case")
     return cli
+
+
+def _revision_options(command: argparse.ArgumentParser) -> None:
+    command.add_argument("--repo", type=Path, default=Path("."), help="Trusted local clone with complete history")
+    command.add_argument("--workload", type=Path, help="Workload bundle directory from the approved base")
+    command.add_argument("--intervention", help="Registered intervention to test with a no-op control")
 
 
 def load_policy(path: Path | None) -> dict:
@@ -66,8 +84,9 @@ def store(runs_dir: Path, policy: dict, result: dict, parent_id: str | None = No
     run_id = str(uuid4())
     report = result["report"]
     prefix = "" if runs_dir.resolve() == DEFAULT_RUNS_DIR.resolve() else "--runs-dir <RUNS_DIR> "
+    suffix = " --repo <REPO> --workload <WORKLOAD>" if result["manifest"]["mode"] == revisions.MODE else ""
     for finding in report["findings"]:
-        finding["replay_command"] = f"proofmerge {prefix}replay {run_id} --case {finding['case']}"
+        finding["replay_command"] = f"proofmerge {prefix}replay {run_id} --case {finding['case']}{suffix}"
     save_run(
         runs_dir,
         {
@@ -85,7 +104,7 @@ def store(runs_dir: Path, policy: dict, result: dict, parent_id: str | None = No
     for finding in report["findings"]:
         print(f"{finding['case']} {finding['metric']}: {finding['base']} -> {finding['head']}")
     for gap in report["missingness"]:
-        print(f"missing {gap['case']} {gap['metric']}: {gap['reason']}")
+        print(f"missing {gap['case'] or 'run'} {gap['metric'] or ''}: {gap.get('detail', gap['reason'])}")
     return decide("complete", report["verdict"]).exit_code
 
 
@@ -105,19 +124,39 @@ def run(args: argparse.Namespace) -> int:
     elif args.command == "doctor":
         print(json.dumps({"mode": lab.MODE, **lab.runtime()}, indent=2))
     elif args.command == "compare":
-        if not args.demo or args.base is not None or args.head is not None:
-            raise ValueError("This milestone supports compare --demo. Git revisions require the Linux runner")
         policy = load_policy(args.policy)
-        return store(args.runs_dir, policy, lab.compare_lab(policy, args.case))
+        if args.demo:
+            if args.base or args.head or args.workload:
+                raise ValueError("Use either --demo or --base, --head and --workload")
+            if args.case and args.case not in CASES:
+                raise ValueError("The selected case is absent from the bundled lab")
+            return store(args.runs_dir, policy, lab.compare_lab(policy, args.case))
+        if not (args.base and args.head and args.workload):
+            raise ValueError("Revision comparisons need --base, --head and --workload")
+        mode = "explicit" if args.mode == "explicit" else "merge_base"
+        return store(args.runs_dir, policy, revisions.compare(args, policy, args.base, args.head, mode))
     elif args.command == "pin":
         from services.runner.revisions import pin_revisions
 
         print(canonical_json(asdict(pin_revisions(args.repo, args.base, args.head))).decode("ascii"))
+    elif args.command == "workload":
+        from packages.core.workload import descriptor
+        from services.runner.comparison import load_bundle
+
+        bundle = load_bundle(args.bundle)
+        print(canonical_json(descriptor(bundle.workload, bundle.document)).decode("ascii"))
+        print(f"bundle digest: {bundle.digest}", file=sys.stderr)
     elif args.command == "replay":
         original = load_run(args.runs_dir, args.run)
         if args.case not in original["manifest"]["cases"]:
             raise ValueError("The selected case is absent from the original run")
-        return store(args.runs_dir, original["policy"], lab.replay_lab(original, args.case), parent_id=args.run)
+        rerun = revisions.replay if original["manifest"]["mode"] == revisions.MODE else lab.replay_lab
+        result = rerun(original, args.case, args)
+        return store(args.runs_dir, original["policy"], result, parent_id=args.run)
+    elif args.command == "verify-patch":
+        original = load_run(args.runs_dir, args.run)
+        result = revisions.verify_patch(original, args)
+        return store(args.runs_dir, original["policy"], result, parent_id=args.run)
     else:
         artifact = load_run(args.runs_dir, args.run)
         if args.format == "json":

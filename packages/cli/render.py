@@ -82,4 +82,27 @@ def render_pytest(artifact: dict, case: str | None) -> str:
             f"    report = compare(base, head, {budgets!r})\n"
             "    assert report['verdict'] == 'pass', report\n"
         )
+    if manifest["mode"] == "revisions":
+        identity = {
+            "base": manifest["base"],
+            "workload_digest": manifest["workload"]["digest"],
+            "case": case,
+            "policy": artifact["policy"],
+        }
+        return (
+            '"""Set PROOFMERGE_REPO, PROOFMERGE_WORKLOAD and PROOFMERGE_HEAD, then run pytest."""\n'
+            "import os\n"
+            "from pathlib import Path\n\n"
+            "from services.runner.comparison import Request, compare_revisions, load_bundle\n"
+            "from services.runner.docker_driver import DockerDriver\n\n"
+            f"PINNED = {identity!r}\n\n\n"
+            "def test_proofmerge_regression():\n"
+            '    bundle = load_bundle(Path(os.environ["PROOFMERGE_WORKLOAD"]))\n'
+            '    assert bundle.digest == PINNED["workload_digest"]\n'
+            f"    head = os.environ.get(\"PROOFMERGE_HEAD\", {manifest['head']!r})\n"
+            '    request = Request(Path(os.environ["PROOFMERGE_REPO"]), PINNED["base"], head, PINNED["policy"],\n'
+            '                      bundle, (PINNED["case"],), mode="explicit")\n'
+            '    report = compare_revisions(request, DockerDriver())["report"]\n'
+            "    assert report[\"verdict\"] == \"pass\", report\n"
+        )
     raise ValueError("pytest export is unavailable for this run")

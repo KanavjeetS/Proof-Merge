@@ -38,6 +38,7 @@ class ModelFixture:
     model: str
     fingerprint: str
     replies: tuple[Reply, ...]
+    repeat_last: bool
 
 
 @dataclass(frozen=True, slots=True)
@@ -266,7 +267,7 @@ def parse_usage(value: object, where: str = "usage") -> dict[str, int | None] | 
 
 
 def _model_fixture(value: object) -> ModelFixture:
-    fields = record(value, "model fixture", ("key", "request", "replies"))
+    fields = record(value, "model fixture", ("key", "request", "replies"), ("repeat_last",))
     name = key(fields["key"], "model fixture key")
     request = record(fields["request"], f"{name} request", ("model", "messages"))
     items(request["messages"], f"{name} messages", 100, 1)
@@ -280,7 +281,9 @@ def _model_fixture(value: object) -> ModelFixture:
         content = string(reply["content"], f"{name} content", 65_536) if "content" in reply else None
         status = {"success": 200, "rate_limited": 429, "server_error": 500, "timeout": None}[outcome]
         replies.append(Reply(status, content, parse_usage(reply.get("usage"))))
-    return ModelFixture(name, model, request_fingerprint(model, request["messages"]), tuple(replies))
+    # Without repeat_last, an attempt beyond the script fails closed as missing evidence.
+    repeat_last = boolean(fields.get("repeat_last", False), f"{name} repeat_last")
+    return ModelFixture(name, model, request_fingerprint(model, request["messages"]), tuple(replies), repeat_last)
 
 
 def _environment(value: object, where: str) -> dict[str, str]:
