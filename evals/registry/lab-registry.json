@@ -1,0 +1,339 @@
+{
+  "schema": 1,
+  "benchmark_id": "proofmerge-lab-dev",
+  "version": 1,
+  "description": "Synthetic development cases from the bundled lab. Not a holdout and not external validation.",
+  "policy_sha256": "fdbaa139cd97cce49802a573bf3e66f5e810320059435556ca0c7928c3e93fbd",
+  "cases": [
+    {
+      "id": "orders-1",
+      "repository": "ProofMerge bundled lab (synthetic)",
+      "licence": "ProofMerge project fixture, not third-party code",
+      "revisions": {
+        "base": "bundled-reference",
+        "head": "bundled-regression"
+      },
+      "seed": 0,
+      "fixture_sha256": "b9aaa08273c0f9f16901a90ac01983199b25a03bb1b8688e3de60fcc00b03b09",
+      "environment": {
+        "runner": "bundled-lab",
+        "lab_version": "2",
+        "database": "sqlite"
+      },
+      "oracle": "lab.http version 1",
+      "required_telemetry": [
+        "http.oracle.failures",
+        "sql.select.count"
+      ],
+      "thresholds": {
+        "http.oracle.failures": {
+          "maximum": 0,
+          "minimum_increase": 1
+        },
+        "sql.select.count": {
+          "maximum": 3,
+          "minimum_increase": 2
+        }
+      },
+      "split": "development",
+      "supported": true
+    },
+    {
+      "id": "orders-5",
+      "repository": "ProofMerge bundled lab (synthetic)",
+      "licence": "ProofMerge project fixture, not third-party code",
+      "revisions": {
+        "base": "bundled-reference",
+        "head": "bundled-regression"
+      },
+      "seed": 0,
+      "fixture_sha256": "b9aaa08273c0f9f16901a90ac01983199b25a03bb1b8688e3de60fcc00b03b09",
+      "environment": {
+        "runner": "bundled-lab",
+        "lab_version": "2",
+        "database": "sqlite"
+      },
+      "oracle": "lab.http version 1",
+      "required_telemetry": [
+        "http.oracle.failures",
+        "sql.select.count"
+      ],
+      "thresholds": {
+        "http.oracle.failures": {
+          "maximum": 0,
+          "minimum_increase": 1
+        },
+        "sql.select.count": {
+          "maximum": 3,
+          "minimum_increase": 2
+        }
+      },
+      "split": "development",
+      "supported": true
+    },
+    {
+      "id": "orders-20",
+      "repository": "ProofMerge bundled lab (synthetic)",
+      "licence": "ProofMerge project fixture, not third-party code",
+      "revisions": {
+        "base": "bundled-reference",
+        "head": "bundled-regression"
+      },
+      "seed": 0,
+      "fixture_sha256": "b9aaa08273c0f9f16901a90ac01983199b25a03bb1b8688e3de60fcc00b03b09",
+      "environment": {
+        "runner": "bundled-lab",
+        "lab_version": "2",
+        "database": "sqlite"
+      },
+      "oracle": "lab.http version 1",
+      "required_telemetry": [
+        "http.oracle.failures",
+        "sql.select.count"
+      ],
+      "thresholds": {
+        "http.oracle.failures": {
+          "maximum": 0,
+          "minimum_increase": 1
+        },
+        "sql.select.count": {
+          "maximum": 3,
+          "minimum_increase": 2
+        }
+      },
+      "split": "development",
+      "supported": true
+    },
+    {
+      "id": "orders-100",
+      "repository": "ProofMerge bundled lab (synthetic)",
+      "licence": "ProofMerge project fixture, not third-party code",
+      "revisions": {
+        "base": "bundled-reference",
+        "head": "bundled-regression"
+      },
+      "seed": 0,
+      "fixture_sha256": "b9aaa08273c0f9f16901a90ac01983199b25a03bb1b8688e3de60fcc00b03b09",
+      "environment": {
+        "runner": "bundled-lab",
+        "lab_version": "2",
+        "database": "sqlite"
+      },
+      "oracle": "lab.http version 1",
+      "required_telemetry": [
+        "http.oracle.failures",
+        "sql.select.count"
+      ],
+      "thresholds": {
+        "http.oracle.failures": {
+          "maximum": 0,
+          "minimum_increase": 1
+        },
+        "sql.select.count": {
+          "maximum": 3,
+          "minimum_increase": 2
+        }
+      },
+      "split": "development",
+      "supported": true
+    },
+    {
+      "id": "orders-empty",
+      "repository": "ProofMerge bundled lab (synthetic)",
+      "licence": "ProofMerge project fixture, not third-party code",
+      "revisions": {
+        "base": "bundled-reference",
+        "head": "bundled-regression"
+      },
+      "seed": 0,
+      "fixture_sha256": "b9aaa08273c0f9f16901a90ac01983199b25a03bb1b8688e3de60fcc00b03b09",
+      "environment": {
+        "runner": "bundled-lab",
+        "lab_version": "2",
+        "database": "sqlite"
+      },
+      "oracle": "lab.http version 1",
+      "required_telemetry": [
+        "http.oracle.failures",
+        "sql.select.count"
+      ],
+      "thresholds": {
+        "http.oracle.failures": {
+          "maximum": 0,
+          "minimum_increase": 1
+        },
+        "sql.select.count": {
+          "maximum": 3,
+          "minimum_increase": 2
+        }
+      },
+      "split": "development",
+      "supported": true
+    },
+    {
+      "id": "orders-page",
+      "repository": "ProofMerge bundled lab (synthetic)",
+      "licence": "ProofMerge project fixture, not third-party code",
+      "revisions": {
+        "base": "bundled-reference",
+        "head": "bundled-regression"
+      },
+      "seed": 0,
+      "fixture_sha256": "b9aaa08273c0f9f16901a90ac01983199b25a03bb1b8688e3de60fcc00b03b09",
+      "environment": {
+        "runner": "bundled-lab",
+        "lab_version": "2",
+        "database": "sqlite"
+      },
+      "oracle": "lab.http version 1",
+      "required_telemetry": [
+        "http.oracle.failures",
+        "sql.select.count"
+      ],
+      "thresholds": {
+        "http.oracle.failures": {
+          "maximum": 0,
+          "minimum_increase": 1
+        },
+        "sql.select.count": {
+          "maximum": 3,
+          "minimum_increase": 2
+        }
+      },
+      "split": "development",
+      "supported": true
+    },
+    {
+      "id": "support-duplicate",
+      "repository": "ProofMerge bundled lab (synthetic)",
+      "licence": "ProofMerge project fixture, not third-party code",
+      "revisions": {
+        "base": "bundled-reference",
+        "head": "bundled-regression"
+      },
+      "seed": 0,
+      "fixture_sha256": "ed3a5ee8bac711931f38ac77381e26ebe3477125a22a4716fab75c9b67ec00ee",
+      "environment": {
+        "runner": "bundled-lab",
+        "lab_version": "2",
+        "database": "none"
+      },
+      "oracle": "lab.http version 1",
+      "required_telemetry": [
+        "http.oracle.failures",
+        "inference.attempt.count"
+      ],
+      "thresholds": {
+        "http.oracle.failures": {
+          "maximum": 0,
+          "minimum_increase": 1
+        },
+        "inference.attempt.count": {
+          "maximum": 1,
+          "minimum_increase": 1
+        }
+      },
+      "split": "development",
+      "supported": true
+    },
+    {
+      "id": "support-vote",
+      "repository": "ProofMerge bundled lab (synthetic)",
+      "licence": "ProofMerge project fixture, not third-party code",
+      "revisions": {
+        "base": "bundled-reference",
+        "head": "bundled-regression"
+      },
+      "seed": 0,
+      "fixture_sha256": "ed3a5ee8bac711931f38ac77381e26ebe3477125a22a4716fab75c9b67ec00ee",
+      "environment": {
+        "runner": "bundled-lab",
+        "lab_version": "2",
+        "database": "none"
+      },
+      "oracle": "lab.http version 1",
+      "required_telemetry": [
+        "http.oracle.failures",
+        "inference.attempt.count"
+      ],
+      "thresholds": {
+        "http.oracle.failures": {
+          "maximum": 0,
+          "minimum_increase": 1
+        },
+        "inference.attempt.count": {
+          "maximum": 1,
+          "minimum_increase": 1
+        }
+      },
+      "split": "development",
+      "supported": true
+    },
+    {
+      "id": "support-retry",
+      "repository": "ProofMerge bundled lab (synthetic)",
+      "licence": "ProofMerge project fixture, not third-party code",
+      "revisions": {
+        "base": "bundled-reference",
+        "head": "bundled-regression"
+      },
+      "seed": 0,
+      "fixture_sha256": "ed3a5ee8bac711931f38ac77381e26ebe3477125a22a4716fab75c9b67ec00ee",
+      "environment": {
+        "runner": "bundled-lab",
+        "lab_version": "2",
+        "database": "none"
+      },
+      "oracle": "lab.http version 1",
+      "required_telemetry": [
+        "http.oracle.failures",
+        "inference.attempt.count"
+      ],
+      "thresholds": {
+        "http.oracle.failures": {
+          "maximum": 0,
+          "minimum_increase": 1
+        },
+        "inference.attempt.count": {
+          "maximum": 1,
+          "minimum_increase": 1
+        }
+      },
+      "split": "development",
+      "supported": true
+    },
+    {
+      "id": "support-timeout",
+      "repository": "ProofMerge bundled lab (synthetic)",
+      "licence": "ProofMerge project fixture, not third-party code",
+      "revisions": {
+        "base": "bundled-reference",
+        "head": "bundled-regression"
+      },
+      "seed": 0,
+      "fixture_sha256": "ed3a5ee8bac711931f38ac77381e26ebe3477125a22a4716fab75c9b67ec00ee",
+      "environment": {
+        "runner": "bundled-lab",
+        "lab_version": "2",
+        "database": "none"
+      },
+      "oracle": "lab.http version 1",
+      "required_telemetry": [
+        "http.oracle.failures",
+        "inference.attempt.count"
+      ],
+      "thresholds": {
+        "http.oracle.failures": {
+          "maximum": 0,
+          "minimum_increase": 1
+        },
+        "inference.attempt.count": {
+          "maximum": 1,
+          "minimum_increase": 1
+        }
+      },
+      "split": "development",
+      "supported": true
+    }
+  ]
+}

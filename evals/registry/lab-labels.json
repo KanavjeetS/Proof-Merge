@@ -1,0 +1,142 @@
+{
+  "schema": 1,
+  "benchmark_id": "proofmerge-lab-dev",
+  "version": 1,
+  "cases": [
+    {
+      "id": "orders-1",
+      "expected_outcome": {
+        "verdict": "pass",
+        "findings": []
+      },
+      "relevant_component": null,
+      "reference_fix": null,
+      "bug_family": "orders-lazy-load",
+      "stratum": "clean_control"
+    },
+    {
+      "id": "orders-5",
+      "expected_outcome": {
+        "verdict": "fail",
+        "findings": [
+          {
+            "metric": "sql.select.count",
+            "direction": "increase"
+          }
+        ]
+      },
+      "relevant_component": "SELECT items",
+      "reference_fix": "Read order items with one joined query instead of one query per order",
+      "bug_family": "orders-lazy-load",
+      "stratum": "query_growth"
+    },
+    {
+      "id": "orders-20",
+      "expected_outcome": {
+        "verdict": "fail",
+        "findings": [
+          {
+            "metric": "sql.select.count",
+            "direction": "increase"
+          }
+        ]
+      },
+      "relevant_component": "SELECT items",
+      "reference_fix": "Read order items with one joined query instead of one query per order",
+      "bug_family": "orders-lazy-load",
+      "stratum": "query_growth"
+    },
+    {
+      "id": "orders-100",
+      "expected_outcome": {
+        "verdict": "fail",
+        "findings": [
+          {
+            "metric": "sql.select.count",
+            "direction": "increase"
+          }
+        ]
+      },
+      "relevant_component": "SELECT items",
+      "reference_fix": "Read order items with one joined query instead of one query per order",
+      "bug_family": "orders-lazy-load",
+      "stratum": "query_growth"
+    },
+    {
+      "id": "orders-empty",
+      "expected_outcome": {
+        "verdict": "pass",
+        "findings": []
+      },
+      "relevant_component": null,
+      "reference_fix": null,
+      "bug_family": "orders-lazy-load",
+      "stratum": "clean_control"
+    },
+    {
+      "id": "orders-page",
+      "expected_outcome": {
+        "verdict": "fail",
+        "findings": [
+          {
+            "metric": "sql.select.count",
+            "direction": "increase"
+          }
+        ]
+      },
+      "relevant_component": "SELECT items",
+      "reference_fix": "Read order items with one joined query instead of one query per order",
+      "bug_family": "orders-lazy-load",
+      "stratum": "query_growth"
+    },
+    {
+      "id": "support-duplicate",
+      "expected_outcome": {
+        "verdict": "fail",
+        "findings": [
+          {
+            "metric": "inference.attempt.count",
+            "direction": "increase"
+          }
+        ]
+      },
+      "relevant_component": "classify",
+      "reference_fix": "Call the classifier once per request",
+      "bug_family": "support-duplicate",
+      "stratum": "duplicate_calls"
+    },
+    {
+      "id": "support-vote",
+      "expected_outcome": {
+        "verdict": "pass",
+        "findings": []
+      },
+      "relevant_component": null,
+      "reference_fix": null,
+      "bug_family": "support-vote",
+      "stratum": "clean_control"
+    },
+    {
+      "id": "support-retry",
+      "expected_outcome": {
+        "verdict": "pass",
+        "findings": []
+      },
+      "relevant_component": null,
+      "reference_fix": null,
+      "bug_family": "support-retry",
+      "stratum": "clean_control"
+    },
+    {
+      "id": "support-timeout",
+      "expected_outcome": {
+        "verdict": "pass",
+        "findings": []
+      },
+      "relevant_component": null,
+      "reference_fix": null,
+      "bug_family": "support-timeout",
+      "stratum": "clean_control"
+    }
+  ]
+}
