@@ -24,7 +24,7 @@ test-control = ["httpx==0.28.1"]
 dev = ["mypy==2.5.0", "ruff==0.17.8"]
 
 [tool.setuptools.packages.find]
-include = ["packages*", "evals.lab*", "services.api*", "services.runner*", "services.worker*"]
+include = ["packages*", "evals.lab*", "evals.scoring*", "services.api*", "services.runner*", "services.worker*"]
 namespaces = true
 
 [tool.ruff]
@@ -42,7 +42,7 @@ ignore = ["RUF001", "S101", "S603", "S607", "S608", "SIM108", "SIM117"]
 
 [tool.mypy]
 python_version = "3.11"
-files = ["packages", "services", "evals/lab"]
+files = ["packages", "services", "evals/lab", "evals/scoring"]
 namespace_packages = true
 explicit_package_bases = true
 ignore_missing_imports = true
