@@ -7,7 +7,9 @@ from packages.adapters.http import observe_json
 from packages.adapters.model import FixtureGateway, FixtureReply, MissingReply
 
 _LABEL = "returns"
-_SUCCESS = FixtureReply("success", _LABEL)
+# Input counts include cached reads, matching the inclusive usage mapping.
+_USAGE = {"input_tokens": 120, "cached_read_tokens": 100, "cache_write_tokens": 0, "output_tokens": 5}
+_SUCCESS = FixtureReply("success", _LABEL, _USAGE)
 
 
 @dataclass(frozen=True)
@@ -93,12 +95,5 @@ def observe_support(
     return (
         len(attempts) if oracle == "ok" else None,
         oracle,
-        {
-            "attempts": attempts,
-            "http_status": response[0] if response is not None else None,
-            "model": "fixture-classifier-v1",
-            "usage_source": "simulated",
-            "billed_attempts": None,
-            "estimated_cost": None,
-        },
+        {"http_status": response[0] if response is not None else None, "sql": [], "model": attempts},
     )

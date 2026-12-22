@@ -102,7 +102,7 @@ def main(filters: list[str]) -> int:
         print("PROOFMERGE_TEST_ADMIN_URL is unset: database tests will be skipped")
 
     failed = 0
-    with ThreadPoolExecutor(max_workers=min(6, os.cpu_count() or 2)) as pool:
+    with ThreadPoolExecutor(max_workers=min(4, os.cpu_count() or 2)) as pool:
         for name, code, seconds, output in pool.map(lambda path: run_module(path, admin_url), modules):
             summary = output.strip().splitlines()[-1] if output.strip() else ""
             ran = next((line for line in output.splitlines() if line.startswith("Ran ")), "no tests ran")

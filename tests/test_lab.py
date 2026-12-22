@@ -1,7 +1,7 @@
 import unittest
 from unittest.mock import patch
 
-from evals.lab.workloads import CASES, run_lab_with_evidence
+from evals.lab.workloads import CASES, PAIR_ORDERS, run_lab_with_evidence
 from packages.adapters.model import FixtureGateway, MissingReply
 from packages.adapters.sql import SqlReadCounter
 
@@ -42,32 +42,27 @@ class LabTests(unittest.TestCase):
                 self.assertEqual(_samples(head, case, metric), (counts[1],) * 3)
                 self.assertEqual(_samples(base, case, "http.oracle.failures"), (0,) * 3)
                 self.assertEqual(_samples(head, case, "http.oracle.failures"), (0,) * 3)
+        self.assertEqual(PAIR_ORDERS, (("base", "head"), ("head", "base"), ("base", "head")))
         self.assertEqual(
-            evidence["orders-20"]["pair_order"],
-            [["base", "head"], ["head", "base"], ["base", "head"]],
+            sorted((row["calls"], row["operation"]) for row in evidence["orders-20"]["head"][0]["sql"]),
+            [(1, "SELECT orders"), (20, "SELECT items")],
         )
-        self.assertEqual(
-            sorted(evidence["orders-20"]["head"][0]["sql_fingerprints"].values()),
-            [1, 20],
-        )
-        self.assertEqual(evidence["orders-page"]["offset"], 3)
         duplicate = evidence["support-duplicate"]["head"][0]
         self.assertEqual(
-            [item["reason"] for item in duplicate["attempts"]], ["initial", "repeat"]
+            [item["reason"] for item in duplicate["model"]], ["initial", "repeat"]
         )
-        self.assertIsNone(duplicate["estimated_cost"])
-        self.assertIsNone(duplicate["billed_attempts"])
+        self.assertEqual(evidence["support-timeout"]["head"][0]["model"][0]["billing"], "unknown")
         self.assertEqual(
             [
                 item["reason"]
-                for item in evidence["support-retry"]["head"][0]["attempts"]
+                for item in evidence["support-retry"]["head"][0]["model"]
             ],
             ["initial", "retry"],
         )
         self.assertEqual(
             [
                 item["reason"]
-                for item in evidence["support-vote"]["head"][0]["attempts"]
+                for item in evidence["support-vote"]["head"][0]["model"]
             ],
             ["initial", "initial"],
         )

@@ -107,8 +107,5 @@ def observe_orders(
     return (
         counter.counts.total() if oracle == "ok" else None,
         oracle,
-        {
-            "sql_fingerprints": dict(sorted(counter.counts.items())),
-            "http_status": response[0] if response is not None else None,
-        },
+        {"http_status": response[0] if response is not None else None, "sql": counter.evidence(), "model": []},
     )

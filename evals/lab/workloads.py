@@ -1,12 +1,20 @@
-"""Run reproducible fresh HTTP fixture pairs and collect safe evidence."""
+"""Run reproducible fresh HTTP fixture pairs and collect contract evidence."""
 
+import platform
+import sqlite3
+
+from packages.adapters import model, sql
+from packages.core.canonical import SCHEMA
 from packages.core.compare import Observation
+from packages.core.policy import MODEL_ATTEMPTS, ORACLE_FAILURES, SQL_READS
 
 from .orders import OrderCase, observe_orders
 from .support import DUPLICATE, RETRY, TIMEOUT, VOTE, observe_support
 
-LAB_VERSION = "1"
-_PAIR_ORDERS = (("base", "head"), ("head", "base"), ("base", "head"))
+LAB_KEY = "bundled-lab"
+LAB_VERSION = "2"
+PAIR_ORDERS = (("base", "head"), ("head", "base"), ("base", "head"))
+_ORACLE_SOURCE = {"source": "lab.http", "version": "1", "completeness": "authoritative"}
 _ORDERS = {
     "orders-1": OrderCase(1, 1),
     "orders-5": OrderCase(5, 5),
@@ -24,57 +32,81 @@ _SUPPORT = {
 CASES = (*_ORDERS, *_SUPPORT)
 
 
+def lab_metrics(case: str) -> tuple[str, str]:
+    return (ORACLE_FAILURES, SQL_READS if case in _ORDERS else MODEL_ATTEMPTS)
+
+
+def lab_descriptor(cases: tuple[str, ...] = CASES) -> dict:
+    """Describe the bundled workload in the control plane's approved form."""
+    return {
+        "schema": SCHEMA,
+        "kind": "bundled-lab",
+        "accept_in_process_telemetry": False,
+        "cases": [
+            {
+                "key": case,
+                "metrics": sorted(lab_metrics(case)),
+                "input_size": _ORDERS[case].input_size if case in _ORDERS else None,
+                "holdout": False,
+            }
+            for case in cases
+        ],
+        "pricing": [],
+    }
+
+
 def run_lab_with_evidence(
     case: str | None = None,
-) -> tuple[tuple[Observation, ...], tuple[Observation, ...], dict[str, object]]:
+) -> tuple[tuple[Observation, ...], tuple[Observation, ...], dict[str, dict]]:
     if case is not None and case not in CASES:
         raise ValueError(f"unknown lab case: {case}")
 
-    base: list[Observation] = []
-    head: list[Observation] = []
-    evidence: dict[str, object] = {}
+    observations: dict[str, list[Observation]] = {"base": [], "head": []}
+    evidence: dict[str, dict] = {}
     for name in CASES if case is None else (case,):
         order_case = _ORDERS.get(name)
-        metric = (
-            "sql.select.count" if order_case is not None else "inference.attempt.count"
-        )
-        case_evidence: dict[str, object] = {
-            "pair_order": [list(order) for order in _PAIR_ORDERS],
-            "source": "sqlite.trace" if order_case is not None else "fixture.gateway",
-        }
-        if order_case is not None:
-            case_evidence.update(
-                input_size=order_case.input_size,
-                limit=order_case.limit,
-                offset=order_case.offset,
-            )
+        _, metric = lab_metrics(name)
         counts: dict[str, list[int | None]] = {"base": [], "head": []}
         failures: dict[str, list[int | None]] = {"base": [], "head": []}
-        attempts: dict[str, list[dict[str, object]]] = {"base": [], "head": []}
-        for pair in _PAIR_ORDERS:
-            for arm in pair:
+        attempts: dict[str, list[dict]] = {"base": [], "head": []}
+        for pair, order in enumerate(PAIR_ORDERS, 1):
+            for arm in order:
                 if order_case is not None:
-                    count, oracle, attempt = observe_orders(
-                        order_case, head=arm == "head"
-                    )
+                    count, oracle, attempt = observe_orders(order_case, head=arm == "head")
                 else:
-                    count, oracle, attempt = observe_support(
-                        _SUPPORT[name], head=arm == "head"
-                    )
+                    count, oracle, attempt = observe_support(_SUPPORT[name], head=arm == "head")
                 counts[arm].append(count)
-                failures[arm].append(
-                    None if oracle == "missing" else int(oracle != "ok")
-                )
-                attempts[arm].append({**attempt, "oracle": oracle})
+                failures[arm].append(None if oracle == "missing" else int(oracle != "ok"))
+                attempts[arm].append({"pair": pair, "oracle": oracle, **attempt})
+        for arm in ("base", "head"):
+            observations[arm] += [
+                Observation(name, metric, tuple(counts[arm])),
+                Observation(name, ORACLE_FAILURES, tuple(failures[arm])),
+            ]
+        evidence[name] = {
+            "sources": {ORACLE_FAILURES: _ORACLE_SOURCE, metric: sql.SOURCE if order_case else model.SOURCE},
+            "input_size": order_case.input_size if order_case else None,
+            **attempts,
+        }
+    return tuple(observations["base"]), tuple(observations["head"]), evidence
 
-        for arm, observations in (("base", base), ("head", head)):
-            case_evidence[arm] = attempts[arm]
-            observations.extend(
-                (
-                    Observation(name, metric, tuple(counts[arm])),
-                    Observation(name, "http.oracle.failures", tuple(failures[arm])),
-                )
-            )
-        evidence[name] = case_evidence
 
-    return tuple(base), tuple(head), evidence
+def serialize(observations: tuple[Observation, ...]) -> list[dict]:
+    return [{"case": item.case, "metric": item.metric, "samples": list(item.samples)} for item in observations]
+
+
+def lab_evidence(comparison_digest: str, case: str | None = None) -> dict:
+    """Run the lab and return a complete evidence document."""
+    base, head, cases = run_lab_with_evidence(case)
+    return {
+        "schema": SCHEMA,
+        "comparison_digest": comparison_digest,
+        "observations": {"base": serialize(base), "head": serialize(head)},
+        "cases": cases,
+        "environment": {
+            "lab": LAB_VERSION,
+            "python": platform.python_version(),
+            "sqlite": sqlite3.sqlite_version,
+            "system": platform.system(),
+        },
+    }
