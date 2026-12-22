@@ -5,7 +5,6 @@ import json
 from pathlib import Path
 from uuid import UUID
 
-
 SCHEMA = 1
 MAX_JSON_BYTES = 1_048_576
 

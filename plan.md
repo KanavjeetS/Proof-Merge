@@ -8,6 +8,13 @@ The v1 release supports Python 3.11 and Linux guest runners, FastAPI, pytest, SQ
 
 Authoritative inputs are the [product requirements](ProofMerge-PRD.md), [architecture](ProofMerge-Architecture.md), and [evaluation protocol](ProofMerge-Evaluations.md). This file tracks execution, acceptance, and dependencies. Record changes to approved contracts in an ADR and update the requirement and acceptance mapping in the same PR.
 
+## Delivery status
+
+- The repository foundation is on `main`. [Offline lab PR #1](https://github.com/KanavjeetS/Proof-Merge/pull/1) is in draft review. The bundled fixture reproduced 1 → 21 SQLite SELECTs and 1 → 2 simulated inference attempts with the expected responses. Wheel installation, replay, evidence exports and Linux CI have been exercised.
+- Phase 2 has immutable metadata pinning. Disposable Linux guest execution, arbitrary revisions, interventions and linked patch verification remain open.
+- Phase 3 has its initial migration, role grants, a signed GitHub receipt path, and basic lease claim and heartbeat. The user-facing run and policy API, OAuth, outbox processor, artifact lifecycle, and runner completion are pending.
+- The webhook entry point starts Phase 4. Check publication, dashboard, test installation, pilots and hosting remain pending.
+
 ## Milestones and dependency order
 
 |Phase|Draft PR branches|Depends on|Exit evidence|

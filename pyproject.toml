@@ -12,6 +12,39 @@ dependencies = []
 [project.scripts]
 proofmerge = "packages.cli.__main__:main"
 
+[project.optional-dependencies]
+control = [
+    "alembic==1.14.1",
+    "fastapi==0.115.6",
+    "psycopg2-binary==2.9.10",
+    "SQLAlchemy==2.0.36",
+    "uvicorn==0.34.0",
+]
+test-control = ["httpx==0.28.1"]
+dev = ["mypy==2.5.0", "ruff==0.17.8"]
+
 [tool.setuptools.packages.find]
-include = ["packages*", "evals.lab*"]
+include = ["packages*", "evals.lab*", "services.api*", "services.runner*", "services.worker*"]
 namespaces = true
+
+[tool.ruff]
+line-length = 120
+target-version = "py311"
+extend-exclude = ["evals/workloads"]
+
+[tool.ruff.lint]
+select = ["B", "E", "F", "I", "RUF", "S", "SIM", "UP"]
+# S101 asserts, S603/S607 subprocess argument lists reviewed at each call, S608 SQL built from module constants.
+ignore = ["RUF001", "S101", "S603", "S607", "S608", "SIM108", "SIM117"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["B011", "E501", "S102", "S311", "RUF012", "S104", "S105", "S106", "S108"]
+
+[tool.mypy]
+python_version = "3.11"
+files = ["packages", "services", "evals/lab"]
+namespace_packages = true
+explicit_package_bases = true
+ignore_missing_imports = true
+warn_unused_ignores = true
+check_untyped_defs = true
