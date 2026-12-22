@@ -48,6 +48,7 @@ _CLAIM = text("""
           ON (install.org_id, install.id) = (repo.org_id, repo.installation_id)
         LEFT JOIN live ON live.repo_id = r.repo_id
         WHERE r.org_id = :org_id AND r.state = 'queued' AND r.cancel_requested_at IS NULL
+          AND r.available_at <= statement_timestamp()
           AND repo.revoked_at IS NULL AND install.revoked_at IS NULL
           AND COALESCE(live.leases, 0) < 2
           AND COALESCE((SELECT sum(leases) FROM live), 0) < 10
@@ -57,6 +58,7 @@ _CLAIM = text("""
     )
     UPDATE proofmerge.runs AS r
     SET state = 'leased', lease_owner = :owner_id, lease_generation = r.lease_generation + 1,
+        lease_capability_digest = :capability_digest, started_at = clock_timestamp(),
         lease_expires_at = clock_timestamp() + interval '90 seconds'
     FROM candidate
     WHERE (r.org_id, r.repo_id, r.id) = (candidate.org_id, candidate.repo_id, candidate.id)
@@ -114,11 +116,17 @@ def lock_organization(connection: Connection, org_id: UUID) -> None:
     connection.execute(_LOCK, scope).close()
 
 
-def claim_lease(connection: Connection, org_id: UUID, worker_id: UUID) -> Lease | None:
-    """Claim the oldest eligible queued run with capacity in the verified organization."""
+def claim_lease(
+    connection: Connection, org_id: UUID, worker_id: UUID, capability_digest: str | None = None
+) -> Lease | None:
+    """Claim the oldest eligible queued run with capacity in the verified organization.
+
+    `capability_digest` is the SHA-256 digest of the secret that the claimant must
+    present for this run. Only the digest is stored.
+    """
     lock_organization(connection, org_id)
     row = connection.execute(
-        _CLAIM, {"org_id": org_id, "owner_id": worker_id}
+        _CLAIM, {"org_id": org_id, "owner_id": worker_id, "capability_digest": capability_digest}
     ).mappings().one_or_none()
     return Lease(**row) if row is not None else None
 
@@ -137,4 +145,26 @@ def heartbeat_lease(connection: Connection, lease: Lease) -> Lease | None:
     if connection.execute(_LOCK_OWNED, binding).scalar_one_or_none() is None:
         return None
     row = connection.execute(_RENEW, binding).mappings().one_or_none()
+    return Lease(**row) if row is not None else None
+
+
+_FIND = text("""
+    SELECT r.org_id, r.repo_id, r.id AS run_id, r.comparison_id, r.lease_owner AS owner_id,
+           r.lease_generation AS generation, r.lease_expires_at AS expires_at, r.state
+    FROM proofmerge.runs AS r
+    JOIN proofmerge.runners AS runner ON (runner.org_id, runner.id) = (r.org_id, r.lease_owner)
+    WHERE r.org_id = :org_id AND r.id = :run_id AND r.lease_generation = :generation
+      AND r.lease_capability_digest = :capability_digest AND runner.revoked_at IS NULL
+""").bindparams(bindparam("org_id", type_=Uuid), bindparam("run_id", type_=Uuid))
+
+
+def find_lease(
+    connection: Connection, org_id: UUID, run_id: UUID, generation: int, capability_digest: str
+) -> Lease | None:
+    """Resolve a presented capability to its lease. Expiry is checked by the operation that follows."""
+    lock_organization(connection, org_id)
+    row = connection.execute(
+        _FIND,
+        {"org_id": org_id, "run_id": run_id, "generation": generation, "capability_digest": capability_digest},
+    ).mappings().one_or_none()
     return Lease(**row) if row is not None else None
