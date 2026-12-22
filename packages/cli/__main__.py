@@ -3,17 +3,18 @@
 import argparse
 import hashlib
 import json
-from pathlib import Path
 import platform
 import sqlite3
 import sys
+from dataclasses import asdict
+from pathlib import Path
+from typing import NoReturn
 from uuid import uuid4
 
 from evals.lab.workloads import CASES, LAB_VERSION, run_lab_with_evidence
 from packages.core.compare import Budget, Observation, compare
 
 from .artifacts import SCHEMA, canonical_json, digest, load_run, read_json, save_run
-
 
 POLICY_NAME = "proofmerge-policy.json"
 DEFAULT_RUNS_DIR = Path(".proofmerge/runs")
@@ -33,7 +34,7 @@ EXIT_CODES = {"pass": 0, "fail": 1, "inconclusive": 2}
 
 
 class CLIParser(argparse.ArgumentParser):
-    def error(self, message: str) -> None:
+    def error(self, message: str) -> NoReturn:
         self.print_usage(sys.stderr)
         self.exit(3, f"proofmerge: {message}\n")
 
@@ -51,6 +52,11 @@ def parser() -> argparse.ArgumentParser:
     comparison.add_argument("--head", help="Head revision for the planned Linux runner")
     comparison.add_argument("--case", choices=CASES)
     comparison.add_argument("--policy", type=Path, help="Use an explicit policy file")
+
+    pin = commands.add_parser("pin", help="Inspect immutable revisions without executing them")
+    pin.add_argument("--repo", type=Path, default=Path.cwd())
+    pin.add_argument("--base", required=True, help="Full base commit object ID")
+    pin.add_argument("--head", required=True, help="Full head commit object ID")
 
     replay = commands.add_parser("replay", help="Run a pinned lab case again")
     replay.add_argument("run")
@@ -237,6 +243,11 @@ def main(argv: list[str] | None = None) -> int:
             policy_path = args.policy or Path(POLICY_NAME)
             policy = read_json(policy_path) if args.policy or policy_path.exists() else DEFAULT_POLICY
             return EXIT_CODES[run_comparison(args.runs_dir, policy, args.case)]
+        elif args.command == "pin":
+            from services.runner.revisions import pin_revisions
+
+            pins = pin_revisions(args.repo, args.base, args.head)
+            print(canonical_json(asdict(pins)).decode("ascii"))
         elif args.command == "replay":
             original = load_run(args.runs_dir, args.run)
             manifest = original["manifest"]

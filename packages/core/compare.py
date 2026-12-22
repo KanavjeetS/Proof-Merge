@@ -4,7 +4,6 @@ from dataclasses import dataclass
 from statistics import median
 from urllib.parse import quote
 
-
 REQUIRED_PAIRS = 3
 
 
@@ -99,7 +98,7 @@ def _evaluate(
 ) -> dict:
     paired = [
         (before, after)
-        for before, after in zip(base or (), head or ())
+        for before, after in zip(base or (), head or (), strict=False)
         if before is not None and after is not None
     ]
     before = median(before for before, _ in paired) if paired else None

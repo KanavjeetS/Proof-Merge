@@ -3,7 +3,6 @@ import unittest
 
 from packages.core.compare import Budget, Observation, compare
 
-
 READS = Budget("sql.select.count", 3, 2, "queries/request")
 ATTEMPTS = Budget("model.attempt.count", 1, 1, "attempts/request")
 

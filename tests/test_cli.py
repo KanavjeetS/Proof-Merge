@@ -1,10 +1,10 @@
-from contextlib import redirect_stderr, redirect_stdout
-from io import StringIO
 import json
 import os
+import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from io import StringIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
-import unittest
 from unittest.mock import patch
 
 from evals.lab.workloads import run_lab_with_evidence

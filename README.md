@@ -28,6 +28,12 @@ Reports default to `.proofmerge/runs`. To use a different directory, pass `--run
 
 Run the implementation checks with `python -m unittest discover -s tests`. The Git revision execution milestone requires the disposable Linux runner and its verification gates. See the [GitHub Actions security guidance](https://docs.github.com/en/actions/reference/security/secure-use) for the workflow trust boundary.
 
+## Revision and control-plane foundations
+
+`proofmerge pin --repo PATH --base FULL_SHA --head FULL_SHA` reads commit, tree and merge-base IDs from a complete local repository with a recent Git. It checks metadata without changing the checkout. The revision execution and intervention gates are tracked in [plan.md](plan.md).
+
+The [database setup](infra/migrations/README.md) covers the PostgreSQL migration, role setup and disposable verification. For an enrolled test GitHub App, install the control-plane extra with `python -m pip install ".[control]"`. Set `PROOFMERGE_WEBHOOK_DATABASE_URL` to the PostgreSQL login granted the webhook role and inject `PROOFMERGE_GITHUB_WEBHOOK_SECRET` from the installation's secret store. Start ingress with `uvicorn services.api.app:create_app --factory`. The ingress route is `POST /v1/github/events`. It records verified deliveries for registered installations for later processing.
+
 ## Project references
 
 The [delivery plan](plan.md) tracks the offline lab, isolated revision runner, control plane, GitHub checks, dashboard, pilot, and production release gates. See [AGENTS.md](AGENTS.md) for contributor and agent instructions.
