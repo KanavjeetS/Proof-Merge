@@ -30,6 +30,12 @@ class EvaluationTests(unittest.TestCase):
             if item["metric"] == metric:
                 item["samples"] = samples
 
+    def head_like_base(self):
+        document = copy.deepcopy(self.orders)
+        document["observations"]["head"] = copy.deepcopy(document["observations"]["base"])
+        document["cases"]["orders-20"]["head"] = copy.deepcopy(document["cases"]["orders-20"]["base"])
+        return document
+
     def test_violation_names_the_first_divergent_operation(self):
         report = self.evaluate(self.orders, descriptor(ORDERS))
         self.assertEqual(report["verdict"], "fail")
@@ -39,8 +45,7 @@ class EvaluationTests(unittest.TestCase):
         self.assertEqual(finding["cause_status"], "hypothesis")
 
     def test_supplemental_telemetry_cannot_pass_unless_the_workload_accepts_it(self):
-        document = copy.deepcopy(self.orders)
-        self.samples(document, "head", SQL_READS, [1, 1, 1])
+        document = self.head_like_base()
         self.assertEqual(self.evaluate(document, descriptor(ORDERS))["verdict"], "pass")
         document["cases"]["orders-20"]["sources"][SQL_READS]["completeness"] = "supplemental"
         self.assertEqual(self.evaluate(document, descriptor(ORDERS))["verdict"], "inconclusive")
@@ -53,18 +58,40 @@ class EvaluationTests(unittest.TestCase):
         report = self.evaluate(self.orders, descriptor(("orders-20", "orders-5")))
         self.assertEqual(report["verdict"], "fail")
         self.assertEqual({gap["case"] for gap in report["missingness"]}, {"orders-5"})
-        document = copy.deepcopy(self.orders)
+        document = self.head_like_base()
         self.samples(document, "head", SQL_READS, [1, 1])
         self.assertEqual(self.evaluate(document, descriptor(ORDERS))["verdict"], "inconclusive")
 
     def test_oracle_failing_on_both_revisions_never_passes(self):
-        document = copy.deepcopy(self.orders)
-        self.samples(document, "head", SQL_READS, [1, 1, 1])
+        document = self.head_like_base()
         for arm in ("base", "head"):
             self.samples(document, arm, ORACLE_FAILURES, [1, 1, 1])
+            for attempt in document["cases"]["orders-20"][arm]:
+                attempt["oracle"] = "invariants"
         report = self.evaluate(document, descriptor(ORDERS))
         self.assertEqual(report["verdict"], "inconclusive")
         self.assertIn("baseline_failing", {gap["reason"] for gap in report["missingness"]})
+
+    def test_samples_must_match_their_attempts(self):
+        def wrong_answer(attempts):
+            attempts[1]["oracle"] = "status"
+
+        def more_reads(attempts):
+            attempts[2]["sql"][0]["calls"] += 50
+
+        for change in (list.clear, list.pop, wrong_answer, more_reads):
+            with self.subTest(change=change.__name__):
+                document = self.head_like_base()
+                change(document["cases"]["orders-20"]["head"])
+                with self.assertRaisesRegex(ContractError, "does not match its attempts"):
+                    parse_evidence(document)
+
+    def test_a_policy_cannot_allow_wrong_answers(self):
+        for change in ({"maximum": 1}, {"minimum_increase": 2}):
+            document = copy.deepcopy(DEFAULT_POLICY)
+            document["budgets"][ORACLE_FAILURES].update(change)
+            with self.subTest(change=change), self.assertRaisesRegex(ContractError, "wrong answers"):
+                parse_policy(document)
 
     def test_measurements_outside_the_workload_are_rejected(self):
         with self.assertRaisesRegex(ContractError, "outside the approved workload"):

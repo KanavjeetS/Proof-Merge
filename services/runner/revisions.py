@@ -9,7 +9,7 @@ from time import monotonic
 
 _HASH_LENGTHS = {"sha1": 40, "sha256": 64}
 _HEX = re.compile(r"[0-9a-f]+")
-_METADATA_TIMEOUT = 10.0
+_METADATA_TIMEOUT = 30.0
 _MAX_RESULT_BYTES = 4096
 
 
@@ -45,7 +45,7 @@ def _git_executable(root: Path) -> Path:
     )
 
 
-def _metadata_dir(root: Path) -> Path:
+def metadata_dir(root: Path) -> Path:
     git_dir = root / ".git"
     if git_dir.resolve() != git_dir or not git_dir.is_dir():
         raise RevisionError("Select a project root with its own .git directory.")
@@ -67,7 +67,7 @@ def _metadata_dir(root: Path) -> Path:
     return git_dir
 
 
-class _GitMetadata:
+class GitMetadata:
     def __init__(self, root: Path, git_dir: Path) -> None:
         executable = _git_executable(root)
         self.working_dir = executable.parent
@@ -98,7 +98,10 @@ class _GitMetadata:
         )
         self.deadline = monotonic() + _METADATA_TIMEOUT
 
-    def read(self, *arguments: str, failure: str) -> list[str]:
+    def output(
+        self, *arguments: str, failure: str, limit: int = _MAX_RESULT_BYTES, data: bytes | None = None
+    ) -> bytes:
+        """Run one built-in Git command with a clean environment and a bounded result."""
         remaining = self.deadline - monotonic()
         if remaining <= 0:
             raise RevisionError("Git metadata lookup timed out.")
@@ -108,7 +111,7 @@ class _GitMetadata:
                 cwd=self.working_dir,
                 env=self.env,
                 shell=False,
-                stdin=subprocess.DEVNULL,
+                input=data if data is not None else b"",
                 stdout=subprocess.PIPE,
                 stderr=subprocess.DEVNULL,
                 timeout=remaining,
@@ -120,9 +123,15 @@ class _GitMetadata:
             raise RevisionError("The Git executable could not be started.") from None
         if result.returncode != 0:
             raise RevisionError(failure)
-        if len(result.stdout) > _MAX_RESULT_BYTES or not result.stdout.isascii():
+        if len(result.stdout) > limit:
+            raise RevisionError("Git returned an oversized response.")
+        return result.stdout
+
+    def read(self, *arguments: str, failure: str) -> list[str]:
+        result = self.output(*arguments, failure=failure)
+        if not result.isascii():
             raise RevisionError("Git returned an invalid metadata response.")
-        return result.stdout.decode("ascii").splitlines()
+        return result.decode("ascii").splitlines()
 
     def commit(self, sha: str, width: int) -> Commit:
         selected = self.read(
@@ -157,7 +166,7 @@ def pin_revisions(root: Path, base: str, head: str) -> PinnedRevisions:
     directory and complete history. Only built-in metadata commands run.
     """
     root = root.resolve()
-    git = _GitMetadata(root, _metadata_dir(root))
+    git = GitMetadata(root, metadata_dir(root))
     formats = git.read(
         "rev-parse",
         "--show-object-format",

@@ -30,6 +30,7 @@ COMPLETENESS = ("authoritative", "supplemental", "missing")
 OUTCOMES = ("success", "rate_limited", "server_error", "timeout", "fixture_missing", "unsupported")
 REASONS = ("initial", "repeat", "retry")
 _OPERATION = re.compile(r"[A-Z]{2,16}( [a-z0-9_.?*-]{1,128})?")
+_REASON = re.compile(r"[a-z][a-z0-9_]{0,63}")
 _MAX_COUNT = 1_000_000
 
 
@@ -40,6 +41,7 @@ class Evidence:
     head: tuple[Observation, ...]
     cases: dict[str, dict]
     interventions: tuple[dict, ...]
+    limitations: tuple[dict, ...]
 
 
 def parse_evidence(document: object) -> Evidence:
@@ -48,7 +50,7 @@ def parse_evidence(document: object) -> Evidence:
         document,
         "evidence",
         ("schema", "comparison_digest", "observations", "cases", "environment"),
-        ("interventions", "timing"),
+        ("interventions", "timing", "limitations"),
     )
     if type(fields["schema"]) is not int or fields["schema"] != SCHEMA:
         raise ContractError("Expected version 1 evidence")
@@ -71,12 +73,22 @@ def parse_evidence(document: object) -> Evidence:
         _observations(trials["intervened"], "intervened")
         _observations(trials["noop"], "noop")
     unique((entry["key"] for entry in interventions), "intervention keys")
+    observed = {arm: _observations(arms[arm], arm) for arm in ("base", "head")}
+    for arm, observations in observed.items():
+        _reconcile(arm, observations, cases)
+    limitations = items(fields.get("limitations", []), "limitations", 50)
+    for value in limitations:
+        entry = record(value, "limitation", ("code", "detail"))
+        if not isinstance(entry["code"], str) or not _REASON.fullmatch(entry["code"]):
+            raise ContractError("A limitation code must be a lowercase identifier")
+        string(entry["detail"], "limitation detail")
     return Evidence(
         fields["comparison_digest"],
-        _observations(arms["base"], "base"),
-        _observations(arms["head"], "head"),
+        observed["base"],
+        observed["head"],
         cases,
         tuple(interventions),
+        tuple(limitations),
     )
 
 
@@ -104,6 +116,26 @@ def _observations(value: object, where: str) -> tuple[Observation, ...]:
         )
     unique((f"{item.case}:{item.metric}" for item in observations), f"{where} observations")
     return tuple(observations)
+
+
+def _reconcile(arm: str, observations: tuple[Observation, ...], cases: dict) -> None:
+    """Reject a sample that its own recorded attempt contradicts or does not back up."""
+    for item in observations:
+        attempts = {attempt["pair"]: attempt for attempt in cases.get(item.case, {}).get(arm, [])}
+        for pair, sample in enumerate(item.samples, 1):
+            if sample is None:
+                continue
+            attempt = attempts.get(pair)
+            if attempt is None or sample != _count(item.metric, attempt):
+                raise ContractError(f"{arm} {item.case} {item.metric} does not match its attempts in pair {pair}")
+
+
+def _count(metric: str, attempt: dict) -> int:
+    if metric == ORACLE_FAILURES:
+        return int(attempt["oracle"] != "ok")
+    if metric == SQL_READS:
+        return sum(statement["calls"] for statement in attempt["sql"])
+    return len(attempt["model"])
 
 
 def _case(name: str, value: object) -> None:
@@ -180,6 +212,12 @@ def evaluate(evidence: Evidence, policy: dict, workload: Descriptor) -> dict:
             )
             if report["verdict"] == "pass":
                 report["verdict"] = "inconclusive"
+    for limitation in evidence.limitations:
+        report["missingness"].append(
+            {"case": None, "metric": None, "reason": limitation["code"], "detail": limitation["detail"]}
+        )
+        if report["verdict"] == "pass":
+            report["verdict"] = "inconclusive"
     for measurement in (*report["measurements"], *report["findings"]):
         case = evidence.cases.get(measurement["case"], {})
         source = case.get("sources", {}).get(measurement["metric"])

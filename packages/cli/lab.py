@@ -55,7 +55,7 @@ def compare_lab(policy: dict, case: str | None) -> dict:
     return {"manifest": manifest, "report": report, "evidence": evidence}
 
 
-def replay_lab(original: dict, case: str) -> dict:
+def replay_lab(original: dict, case: str, _: object = None) -> dict:
     if original["manifest"]["runtime"] != runtime():
         raise ValueError("The original lab sources or runtime are unavailable")
     return compare_lab(original["policy"], case)

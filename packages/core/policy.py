@@ -40,6 +40,9 @@ def parse_policy(document: object) -> dict[str, Budget]:
             integer(limits["minimum_increase"], f"{metric} minimum_increase", _MAX_LIMIT, 1),
             unit,
         )
+    if (parsed[ORACLE_FAILURES].maximum, parsed[ORACLE_FAILURES].minimum_increase) != (0, 1):
+        # A sample is 0 or 1, so any looser budget would let a wrong answer pass.
+        raise ContractError("A policy cannot allow wrong answers: keep the oracle budget at maximum 0, increase 1")
     return parsed
 
 

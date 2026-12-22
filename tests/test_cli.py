@@ -9,6 +9,7 @@ from unittest.mock import patch
 
 from evals.lab.workloads import run_lab_with_evidence
 from packages.cli.__main__ import main
+from tests.repositories import BUNDLE
 
 
 class CLITests(unittest.TestCase):
@@ -25,6 +26,14 @@ class CLITests(unittest.TestCase):
         with redirect_stdout(output), redirect_stderr(errors):
             code = main(list(args))
         return code, output.getvalue(), errors.getvalue()
+
+    def test_workload_prints_what_an_operator_registers(self):
+        code, output, errors = self.call("workload", str(BUNDLE))
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(output)["kind"], "guest")
+        self.assertRegex(errors, r"^bundle digest: [0-9a-f]{64}\n$")
+        self.assertNotIn("Synthetic ticket", output)
+        self.assertEqual(self.call("workload", "missing")[0], 3)
 
     def test_compare_replay_and_exports(self):
         code, summary, errors = self.call("compare", "--demo", "--case", "orders-20")
@@ -101,6 +110,8 @@ class CLITests(unittest.TestCase):
         policy.write_text("preserve me")
         self.assertEqual(self.call("init")[0], 0)
         self.assertEqual(policy.read_text(), "preserve me")
+        self.assertEqual(self.call("compare", "--demo")[0], 3)
+        policy.unlink()
         code, _, errors = self.call("compare", "--base", "main", "--head", "HEAD")
         self.assertEqual(code, 3)
-        self.assertIn("Linux runner", errors)
+        self.assertIn("need --base, --head and --workload", errors)
