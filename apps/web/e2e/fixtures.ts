@@ -31,7 +31,7 @@ export const run = (over: Partial<Schemas['RunDetail']> = {}): Schemas['RunDetai
   verdict: 'fail', reason_code: null, decision: { outcome: 'fail', exit_code: 1, check_conclusion: 'failure' },
   coverage: { required: 3, observed: 3 }, revisions: { mode: 'explicit', base: sha('a'), head: sha('b'), target: null },
   comparison_digest: 'c'.repeat(64), policy_version: 2, workload_key: 'reference-api', workload_version: 1,
-  enforcement: 'enforced', attempt: 1, parent_run_id: null, superseded_by_run_id: null, created_at: AT,
+  enforcement: 'enforced', attempt: 1, current: true, parent_run_id: null, superseded_by_run_id: null, created_at: AT,
   started_at: AT, finished_at: AT,
   measurements: [
     measurement(),
@@ -73,7 +73,7 @@ export const finding = (over: Partial<Schemas['FindingDetail']> = {}, items = 20
 export const summary = (over: Partial<Schemas['RunSummary']> = {}): Schemas['RunSummary'] => ({
   id: RUN, pull_number: 42, author: 'octocat', base_sha: sha('a'), head_sha: sha('b'), state: 'complete',
   verdict: 'fail', reason_code: null, coverage: { required: 3, observed: 3 }, enforcement: 'enforced',
-  created_at: AT, started_at: AT, finished_at: AT, attempt: 1, finding_count: 1, ...over,
+  created_at: AT, started_at: AT, finished_at: AT, attempt: 1, current: true, finding_count: 1, ...over,
 });
 
 export const runs: Schemas['RunPage'] = {

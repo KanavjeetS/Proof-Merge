@@ -470,11 +470,8 @@ export interface components {
         };
         /** Decision */
         Decision: {
-            /**
-             * Check Conclusion
-             * @enum {string}
-             */
-            check_conclusion: "success" | "neutral" | "failure" | "cancelled";
+            /** Check Conclusion */
+            check_conclusion: ("success" | "neutral" | "failure" | "cancelled") | null;
             /** Exit Code */
             exit_code: number;
             /**
@@ -842,6 +839,8 @@ export interface components {
              * Format: date-time
              */
             created_at: string;
+            /** Current */
+            current: boolean;
             decision: components["schemas"]["Decision"] | null;
             /**
              * Enforcement
@@ -913,6 +912,8 @@ export interface components {
              * Format: date-time
              */
             created_at: string;
+            /** Current */
+            current: boolean;
             /**
              * Enforcement
              * @enum {string}

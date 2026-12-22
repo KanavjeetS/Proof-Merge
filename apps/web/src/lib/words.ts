@@ -73,9 +73,14 @@ export function leadFinding(findings: Finding[]): Finding | undefined {
   return findings.find((finding) => finding.metric === 'http.oracle.failures') ?? findings[0];
 }
 
+/** A pull request result that the server says GitHub no longer follows. */
+export const withdrawn = (run: Pick<Schemas['RunSummary'], 'current' | 'pull_number'>): boolean =>
+  !run.current && run.pull_number !== null;
+
 /** One sentence from what the server decided. Never derives a verdict from measurements. */
 export function headline(run: Schemas['RunDetail']): string {
   const coverage = run.coverage;
+  if (withdrawn(run)) return `This result no longer applies to pull request #${run.pull_number}`;
   switch (run.state) {
     case 'queued':
     case 'leased':

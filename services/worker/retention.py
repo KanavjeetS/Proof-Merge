@@ -2,7 +2,8 @@
 
 The unit is one comparison: a replay keeps a link to its parent attempt, so all
 attempts are kept until the newest one is old enough. Nothing is deleted while
-an evidence object of the comparison may still be stored.
+an evidence object of the comparison may still be stored. The comparison a pull
+request selected last goes after its others, so that none of them becomes current.
 """
 
 from uuid import UUID
@@ -27,6 +28,13 @@ _EXPIRED = """
           JOIN proofmerge.artifacts AS a ON (a.org_id, a.repo_id, a.run_id) = (n.org_id, n.repo_id, n.id)
           WHERE (n.org_id, n.repo_id, n.comparison_id) = (r.org_id, r.repo_id, r.comparison_id)
             AND a.deleted_at IS NULL)
+      AND NOT EXISTS (
+          SELECT 1 FROM proofmerge.comparisons AS c
+          JOIN proofmerge.comparisons AS o
+            ON (o.org_id, o.repo_id, o.pull_number) = (c.org_id, c.repo_id, c.pull_number)
+          JOIN proofmerge.check_runs AS k ON (k.org_id, k.repo_id, k.comparison_id) = (o.org_id, o.repo_id, o.id)
+          WHERE (c.org_id, c.repo_id, c.id) = (r.org_id, r.repo_id, r.comparison_id)
+          HAVING count(*) > 1 AND max(k.selected_at) = max(k.selected_at) FILTER (WHERE o.id = c.id))
     LIMIT :batch
 """
 _CANDIDATES = text(_EXPIRED.format(only=""))

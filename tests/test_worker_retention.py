@@ -107,6 +107,23 @@ class RetentionTests(DatabaseTestCase):
         self.assertEqual(self.remaining(), {kept, child})
         self.assertEqual(self.remaining(column="superseded_by_run_id"), {None})
 
+    def test_the_selected_comparison_of_a_pull_request_leaves_last(self):
+        """Pruning it first would make an older, recently replayed comparison the current one."""
+        older, older_comparison = self.old_run(pull=7, check=True)
+        selected, selected_comparison = self.old_run(pull=7, check=True)
+        other_pull, _ = self.old_run(pull=8, check=True)
+        child = self.replay(older, older_comparison)
+        self.finish(child, 1)
+        self.assertEqual(self.maintenance.prune_runs(), 1)
+        self.assertEqual(self.remaining(), {older, child, selected})
+        self.assertNotIn(other_pull, self.remaining())
+        self.finish(child, 91)
+        self.assertEqual(self.maintenance.prune_runs(), 2)
+        self.assertEqual(self.remaining(), {selected})
+        self.assertEqual(self.remaining("check_runs", "comparison_id"), {selected_comparison})
+        self.assertEqual(self.maintenance.prune_runs(), 1)
+        self.assertEqual(self.remaining(), set())
+
     def test_batches_are_bounded(self):
         for _ in range(3):
             self.old_run()

@@ -38,6 +38,51 @@ class ReportTests(ApiCase):
             sql("UPDATE proofmerge.runs SET enforcement = 'enforced' WHERE id = :id", id=self.run_id)
         self.assertEqual(self.get(self.path).json()["decision"]["check_conclusion"], "failure")
 
+    def standing(self, run_id: object) -> tuple:
+        """What the detail and the run list say about whether a result still counts."""
+        detail = self.get(f"/v1/runs/{run_id}").json()
+        page = self.get(f"/v1/repos/{self.repo.repo_id}/runs").json()
+        listed = {item["id"]: item["current"] for item in page["items"]}
+        self.assertEqual(listed[str(run_id)], detail["current"])
+        return detail["current"], (detail["decision"] or {}).get("check_conclusion")
+
+    def select(self, comparison_id: object) -> None:
+        """What intake does when the pull request's head is this comparison again."""
+        with self.tx() as sql:
+            sql("UPDATE proofmerge.check_runs SET selected_at = clock_timestamp() WHERE comparison_id = :id",
+                id=comparison_id)
+
+    def test_only_the_selected_comparison_of_a_pull_request_is_current(self):
+        first = self.finished_run(pull=7, check=True)
+        path = f"/v1/runs/{first}"
+        self.assertEqual(self.standing(first), (True, "neutral"))
+        tag = self.get(path).headers["etag"]
+        other_pull, *_ = self.seed_run(self.repo, pull=8, check=True)
+
+        newer, *_ = self.seed_run(self.repo, pull=7, check=True)  # A new head.
+        self.assertEqual(self.standing(first), (False, None))
+        self.assertEqual(self.standing(newer), (True, None))
+        self.assertEqual(self.standing(other_pull), (True, None))
+        response = self.get(path, **{"If-None-Match": tag})
+        self.assertEqual((response.status_code, response.json()["current"]), (200, False))
+        decision = response.json()["decision"]
+        self.assertEqual((decision["outcome"], decision["exit_code"], response.json()["verdict"]), ("fail", 1, "fail"))
+
+        replayed = self.post(f"{path}/replay", "maintainer").json()["run_id"]  # Does not select it again.
+        self.assertEqual([self.standing(run)[0] for run in (first, replayed, newer)], [False, False, True])
+
+        comparison = self.rows("SELECT comparison_id FROM proofmerge.runs WHERE id = :id", id=first)[0]
+        self.select(comparison["comparison_id"])  # The pull request returns to the earlier head.
+        self.assertEqual([self.standing(run)[0] for run in (first, replayed, newer)], [False, True, False])
+
+    def test_a_manual_run_is_current_until_a_newer_attempt_exists(self):
+        self.assertEqual(self.standing(self.run_id), (True, "neutral"))
+        tag = self.get(self.path).headers["etag"]
+        child = self.post(f"{self.path}/replay", "maintainer").json()["run_id"]
+        self.assertEqual(self.standing(self.run_id), (False, "neutral"))
+        self.assertEqual(self.standing(child), (True, None))
+        self.assertEqual(self.get(self.path, **{"If-None-Match": tag}).status_code, 200)
+
     def test_etag_supports_polling(self):
         first = self.get(self.path)
         tag = first.headers["etag"]

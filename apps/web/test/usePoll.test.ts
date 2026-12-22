@@ -63,6 +63,22 @@ describe('usePoll', () => {
     expect(load).toHaveBeenCalledTimes(3);
   });
 
+  it('checks finished data once more on every return to the tab', async () => {
+    const load = script({ data: { state: 'complete' }, etag: '"1"' });
+    renderHook(() => usePoll('a', load, done));
+    await advance(INTERVAL * 10);
+    expect(load).toHaveBeenCalledTimes(1);
+    hidden = true;
+    document.dispatchEvent(new Event('visibilitychange'));
+    await advance(HIDDEN_INTERVAL * 2);
+    expect(load).toHaveBeenCalledTimes(1);
+    hidden = false;
+    document.dispatchEvent(new Event('visibilitychange'));
+    await advance(INTERVAL * 10);
+    expect(load).toHaveBeenCalledTimes(2);
+    expect(load.mock.calls[1]![0]).toBe('"1"');
+  });
+
   it('backs off after errors and keeps the last good data', async () => {
     const load = script({ data: { state: 'running' }, etag: null }, new ApiError(503, 'database_unavailable', 'x'));
     const hook = renderHook(() => usePoll('a', load, done));

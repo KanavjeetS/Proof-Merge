@@ -24,6 +24,32 @@ router = APIRouter(prefix="/v1", tags=["runs"])
 IdempotencyKey = Annotated[str, Header(alias="Idempotency-Key", pattern=r"^[\x21-\x7e]{1,128}$")]
 _Timestamp = Annotated[datetime | None, Query()]
 
+# A run is current when it is the latest attempt of its comparison and, for a pull request, of the comparison the
+# worker selected last, which is the one the GitHub check follows. Selections are read once for all the rows.
+_WITH_CURRENT = """
+    WITH listed AS MATERIALIZED ({rows}),
+    selected AS (
+        SELECT DISTINCT ON (o.pull_number) o.pull_number, k.comparison_id
+        FROM proofmerge.check_runs AS k
+        JOIN proofmerge.comparisons AS o ON (o.org_id, o.repo_id, o.id) = (k.org_id, k.repo_id, k.comparison_id)
+        WHERE o.org_id = :org_id AND o.repo_id = :repo_id AND o.pull_number IN (SELECT pull_number FROM listed)
+        ORDER BY o.pull_number, k.selected_at DESC)
+    SELECT l.*, (
+        NOT EXISTS (
+            SELECT 1 FROM proofmerge.runs AS later
+            WHERE (later.org_id, later.repo_id, later.comparison_id) = (l.org_id, l.repo_id, l.comparison_id)
+              AND later.attempt > l.attempt)
+        AND (l.pull_number IS NULL OR l.comparison_id IS NOT DISTINCT FROM s.comparison_id)) AS current
+    FROM listed AS l LEFT JOIN selected AS s ON s.pull_number = l.pull_number
+    ORDER BY l.created_at DESC, l.id DESC
+"""
+
+
+def with_current(rows: str) -> str:
+    """Add `current` to a query of runs that returns their scope, comparison, pull number, attempt and age."""
+    return _WITH_CURRENT.format(rows=rows)
+
+
 # Filter values are always bound. Only these fixed fragments are ever joined into the statement.
 _FILTERS = {
     "pull": "c.pull_number = :pull",
@@ -36,7 +62,8 @@ _FILTERS = {
     "cursor_at": "(r.created_at, r.id) < (:cursor_at, :cursor_id)",
 }
 _LIST = """
-    SELECT r.id, c.pull_number, c.pull_author AS author, c.base_sha, c.head_sha, r.state, r.verdict,
+    SELECT r.id, r.org_id, r.repo_id, r.comparison_id, r.state, r.verdict, c.pull_number, c.pull_author AS author,
+           c.base_sha, c.head_sha,
            r.reason_code, r.coverage, r.enforcement, r.created_at, r.started_at, r.finished_at, r.attempt,
            (SELECT count(*) FROM proofmerge.findings AS f
             WHERE (f.org_id, f.repo_id, f.run_id) = (r.org_id, r.repo_id, r.id)) AS finding_count
@@ -165,7 +192,7 @@ def list_runs(
     with organization(context.engine, context.org_id) as connection:
         require_repository(connection, context.org_id, session.user_id, repo_id, READERS)
         rows = connection.execute(
-            text(_LIST.format(filters=filters)),
+            text(with_current(_LIST.format(filters=filters))),
             {**values, "org_id": context.org_id, "repo_id": repo_id, "limit": limit + 1},
         ).mappings().all()
     return RunPage(
