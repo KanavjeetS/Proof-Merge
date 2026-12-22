@@ -243,7 +243,10 @@ def cancel(request: Request, session: Mutating, run_id: UUID, idempotency_key: I
         if previous is not None:
             return _accepted(previous)
         scope = {"org_id": context.org_id, "repo_id": access.repo_id, "run_id": run_id}
-        if connection.execute(_RUN_FOR_CHANGE, scope).mappings().one()["state"] in TERMINAL:
+        run = connection.execute(_RUN_FOR_CHANGE, scope).mappings().one_or_none()
+        if run is None:
+            raise Problem(404, "run_not_found", "The run was not found.")
+        if run["state"] in TERMINAL:
             raise Problem(409, "run_finished", "The run has already finished.")
         if connection.execute(_REQUEST_CANCEL, scope).rowcount:
             record_event(
@@ -266,7 +269,9 @@ def replay(request: Request, session: Mutating, run_id: UUID, idempotency_key: I
         if previous is not None:
             return _accepted(previous)
         scope = {"org_id": context.org_id, "repo_id": access.repo_id}
-        parent = connection.execute(_RUN_FOR_CHANGE, {**scope, "run_id": run_id}).mappings().one()
+        parent = connection.execute(_RUN_FOR_CHANGE, {**scope, "run_id": run_id}).mappings().one_or_none()
+        if parent is None:  # Retention removed it while this request waited for the repository lock.
+            raise Problem(404, "run_not_found", "The run was not found.")
         if parent["state"] not in TERMINAL:
             raise Problem(409, "run_not_finished", "Wait for the run to finish, or cancel it first.")
         comparison = {**scope, "comparison_id": parent["comparison_id"]}

@@ -38,7 +38,7 @@ class MigrationTests(unittest.TestCase):
         self.alembic("upgrade", "head")
         self.alembic("downgrade", "base")
         self.alembic("upgrade", "head")
-        self.assertEqual(self.query("SELECT version_num FROM proofmerge.alembic_version"), [("0003_installation_revocation",)])
+        self.assertEqual(self.query("SELECT version_num FROM proofmerge.alembic_version"), [("0004_data_lifecycle",)])
 
     def test_every_tenant_table_forces_row_security(self):
         unprotected = self.query("""
