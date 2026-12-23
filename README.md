@@ -82,5 +82,6 @@ independent benchmark either, so keep checks advisory. The [delivery plan](plan.
 - [Write a workload](docs/workloads.md)
 - [Develop ProofMerge](docs/development.md)
 - [Evaluate it](docs/evaluation.md)
+- [How Codex was used](docs/codex-evidence.md)
 - [Product requirements](ProofMerge-PRD.md), [architecture](ProofMerge-Architecture.md) and
   [evaluation protocol](ProofMerge-Evaluations.md)
