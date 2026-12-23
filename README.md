@@ -79,6 +79,7 @@ independent benchmark either, so keep checks advisory. The [delivery plan](plan.
 
 ## More
 
+- [Submission and reviewer guide](docs/submission.md)
 - [Write a workload](docs/workloads.md)
 - [Develop ProofMerge](docs/development.md)
 - [Evaluate it](docs/evaluation.md)

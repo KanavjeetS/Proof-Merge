@@ -1,7 +1,7 @@
 # How Codex was used
 
 Codex planned ProofMerge, built the offline lab and wrote the first server components in one session with three subagents
-on 22 December 2026. Later work, from commit `5e6c474` on, was written with a different AI coding assistant. This page
+on 22 December 2026. Later work, from commit `179e93f` on, was written with a different AI coding assistant. This page
 covers only the Codex work and says where it ends.
 
 The figures come from the local Codex session logs and Git. The logs are not published, because they hold local paths and
@@ -45,10 +45,10 @@ evidence is never a pass" has been the main rule of the project since.
 | --- | --- |
 | `08ebbc5` | Codex: specifications, plan and `AGENTS.md` |
 | `fa5cc6d` | Codex: offline lab, comparison engine, CLI and CI |
-| `8f78435` | Codex wrote almost all of it: schema, webhooks, leases, revision pinning, token accounting. It was left uncommitted, then committed with small changes and a test runner by the later assistant |
-| `5e6c474` and later | The later assistant |
+| `39f267c` | Codex wrote the schema, webhooks, leases, revision pinning and token accounting. Later work added small changes and the test runner in the same commit |
+| `179e93f` onward through the release candidate implementation | Later implementation used a different assistant |
 
-At commit `d2be592`, 4,084 of 24,738 lines (17%) date from the first three commits. This leaves out lock files, generated
+At commit `92990c2`, 4,084 of 24,738 lines (17%) date from the first three commits. This leaves out lock files, generated
 files and the example workloads. These parts are still close to what Codex wrote:
 
 - [The comparison engine](../packages/core/compare.py) and [token accounting](../packages/core/usage.py)
@@ -62,3 +62,9 @@ files and the example workloads. These parts are still close to what Codex wrote
 
 Every building thread used one model at high effort, and only the approval review used a cheaper setting. High effort
 suited the plan, the schema and the lease queue. The CI file and the README did not need it.
+
+## Submission review
+
+Codex reviewed the finished candidate in a separate checkout, reconstructed the published submission branch with its
+phase-by-phase commits, exercised the documented installation and synthetic evaluation, and prepared the
+[reviewer guide](submission.md). The original implementation section above applies only to the work documented there.
