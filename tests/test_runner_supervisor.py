@@ -231,6 +231,24 @@ class ChannelTests(unittest.TestCase):
         self.assertLess(time.monotonic() - started, 15)
 
 
+class InstalledTests(unittest.TestCase):
+    def test_a_stalled_start_leaves_no_container(self):
+        calls = []
+
+        def docker(*arguments, **_options):
+            calls.append(arguments)
+            if arguments[0] == "run":
+                raise docker_driver.GuestError("docker_timeout", "docker run timed out")
+            return ""
+
+        driver = docker_driver.DockerDriver()
+        with patch.object(driver, "docker", docker), patch.object(driver, "image", lambda: "image"):
+            with self.assertRaisesRegex(docker_driver.GuestError, "timed out"):
+                driver.installed()
+        started = calls[0][calls[0].index("--name") + 1]
+        self.assertEqual(calls[1:], [("rm", "-f", started)])
+
+
 class FakeFixture:
     """A database whose application keeps reading for a while after each response."""
 

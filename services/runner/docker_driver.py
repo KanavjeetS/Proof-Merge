@@ -208,13 +208,20 @@ class DockerDriver:
         Importing the server stack once also loads the image into memory, so the first measured arm does not wait for a
         slow disk.
         """
-        listing = json.loads(self.docker(
-            "run", "--rm", "--network", "none", *_HARDENING, self.image(), "python", "-c",
-            "import fastapi, psycopg, sqlalchemy, uvicorn; "
-            "import json, importlib.metadata as m; print(json.dumps({d.name: d.version for d in m.distributions()}))",
-            timeout=COLD_START_TIMEOUT,
-        ))
-        return {canonical_name(name): version for name, version in listing.items()}
+        container = f"proofmerge-{secrets.token_hex(6)}-image"
+        try:
+            listing = self.docker(
+                "run", "--rm", "--name", container, "--network", "none", *_HARDENING, self.image(), "python", "-c",
+                "import fastapi, psycopg, sqlalchemy, uvicorn; import json, importlib.metadata as m; "
+                "print(json.dumps({d.name: d.version for d in m.distributions()}))",
+                timeout=COLD_START_TIMEOUT,
+            )
+        except GuestError:
+            # Docker keeps a container whose client gave up before it started.
+            with suppress(GuestError):
+                self.docker("rm", "-f", container, timeout=CLEANUP_TIMEOUT)
+            raise
+        return {canonical_name(name): version for name, version in json.loads(listing).items()}
 
     @contextmanager
     def arm(
