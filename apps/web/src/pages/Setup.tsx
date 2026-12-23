@@ -28,7 +28,9 @@ export function SetupPage() {
     ]);
     return { setup, workloads };
   });
-  const ready = load.data ? CHECKS.every(([name]) => load.data!.setup[name].ok) : null;
+  const missing = CHECKS.filter(([name]) => !load.data?.setup[name].ok);
+  const ready = load.data ? missing.length === 0 : null;
+  const next = missing[0];
 
   return (
     <>
@@ -40,6 +42,12 @@ export function SetupPage() {
       {repoId && !load.data && !load.error ? <Loading what="setup" lines={6} /> : null}
       {repoId && load.data ? (
         <>
+          <div className="readiness">
+            <strong>{CHECKS.length - missing.length} of {CHECKS.length} checks ready</strong>
+            <progress aria-label="Setup progress" max={CHECKS.length} value={CHECKS.length - missing.length} />
+            {next ? <span>Next step — {load.data.setup[next[0]].remedy ?? next[1]}</span>
+              : canMaintain(repo) ? <a href="#compare">Go to comparison</a> : null}
+          </div>
           <p>
             Checks for <strong>{repo?.full_name ?? repoId}</strong>. Choose another repository in the top bar. Installations and
             runners are registered by the server operator and cannot be chosen here.

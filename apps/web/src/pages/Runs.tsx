@@ -33,9 +33,28 @@ export function RunsPage() {
 
   return (
     <>
-      <PageHeading title={`Runs, ${repo?.full_name ?? 'repository'}`}>
+      <section className="overview" aria-label="Run overview">
+        <div className="eyebrow">Comparison history</div>
+        <PageHeading title={`Runs, ${repo?.full_name ?? 'repository'}`}>
         Runs{repo ? <> in <span className="nowrap">{repo.full_name}</span></> : null}
-      </PageHeading>
+        </PageHeading>
+        {runs.data && runs.data.items.length > 0 ? <Overview items={runs.data.items} /> : null}
+        <svg className="flow" viewBox="0 0 390 164" fill="none" aria-hidden="true">
+          {Array.from({ length: 11 }, (_, i) => (
+            <path key={i} d={`M0 ${18 + i * 5} C142 ${18 + i * 5} 130 ${146 - i * 5} 270 82 H390`}
+              stroke="#ad97ff" strokeOpacity=".6" />
+          ))}
+          <path d="M0 136 C144 136 134 82 270 82 H390" stroke="#5af5d5" strokeWidth="2" />
+          <path className="pulse" d="M0 136 C144 136 134 82 270 82 H390" stroke="white" strokeWidth="3" />
+          <circle cx="270" cy="82" r="23" fill="#60fede" fillOpacity=".14" />
+          <circle cx="270" cy="82" r="10" fill="#201849" stroke="#60fede" strokeWidth="3" />
+        </svg>
+      </section>
+      <div className="tools">
+        <h2>Run history</h2>
+        {filtered ? <button className="link" type="button" onClick={() => setParams({})}>Reset filters</button> : null}
+        <Link className="button" to={`/setup?repo_id=${encodeURIComponent(repoId)}`}>Open setup →</Link>
+      </div>
       <Filters key={params.toString()} values={query} onApply={(next) => setParams(next)} />
       {runs.error ? <ProblemNotice error={runs.error} onRetry={runs.refresh} /> : null}
       {runs.error?.code === 'insufficient_role' ? (
@@ -96,6 +115,25 @@ export function RunsPage() {
         </>
       ) : null}
     </>
+  );
+}
+
+function Overview({ items }: { items: Schemas['RunSummary'][] }) {
+  const current = items.filter((item) => item.current && item.state !== 'superseded');
+  const failed = current.find((item) => item.verdict === 'fail');
+  return (
+    <div className="overview-body">
+      <dl>
+        {(['fail', 'pass', 'inconclusive'] as const).map((kind) => (
+          <div key={kind} className={kind}>
+            <dt>{{ fail: 'Failed', pass: 'Passed', inconclusive: 'Inconclusive' }[kind]}</dt>
+            <dd>{current.filter((item) => item.verdict === kind).length}</dd>
+          </div>
+        ))}
+      </dl>
+      <span>Current verdicts on this page</span>
+      {failed ? <Link to={`/runs/${encodeURIComponent(failed.id)}`}>Inspect latest failure →</Link> : null}
+    </div>
   );
 }
 
