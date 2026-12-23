@@ -6,7 +6,10 @@ from alembic import context
 from sqlalchemy import create_engine, pool
 
 if context.is_offline_mode():
-    context.configure(dialect_name="postgresql", version_table_schema="proofmerge")
+    # The driver's own parameter style would double every percent sign in the generated SQL.
+    context.configure(
+        dialect_name="postgresql", dialect_opts={"paramstyle": "named"}, version_table_schema="proofmerge"
+    )
     with context.begin_transaction():
         context.run_migrations()
 else:
