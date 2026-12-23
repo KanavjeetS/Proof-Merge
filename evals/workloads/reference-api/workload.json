@@ -1,0 +1,352 @@
+{
+  "schema": 1,
+  "key": "reference-api",
+  "version": 1,
+  "app": "app.main:app",
+  "database": "postgresql",
+  "fixture": "fixture.sql",
+  "warmup": "/healthz",
+  "cases": [
+    {
+      "key": "orders-1",
+      "request": {
+        "method": "GET",
+        "path": "/orders?limit=1&offset=0"
+      },
+      "expect": {
+        "status": 200,
+        "json": {
+          "orders": [
+            {
+              "id": 1,
+              "amount_cents": 100
+            }
+          ]
+        }
+      },
+      "metrics": [
+        "sql.select.count"
+      ],
+      "input_size": 1,
+      "holdout": false
+    },
+    {
+      "key": "orders-5",
+      "request": {
+        "method": "GET",
+        "path": "/orders?limit=5&offset=0"
+      },
+      "expect": {
+        "status": 200,
+        "json": {
+          "orders": [
+            {
+              "id": 1,
+              "amount_cents": 100
+            },
+            {
+              "id": 2,
+              "amount_cents": 125
+            },
+            {
+              "id": 3,
+              "amount_cents": 150
+            },
+            {
+              "id": 4,
+              "amount_cents": 175
+            },
+            {
+              "id": 5,
+              "amount_cents": 100
+            }
+          ]
+        }
+      },
+      "metrics": [
+        "sql.select.count"
+      ],
+      "input_size": 5,
+      "holdout": false
+    },
+    {
+      "key": "orders-20",
+      "request": {
+        "method": "GET",
+        "path": "/orders?limit=20&offset=0"
+      },
+      "expect": {
+        "status": 200,
+        "json": {
+          "orders": [
+            {
+              "id": 1,
+              "amount_cents": 100
+            },
+            {
+              "id": 2,
+              "amount_cents": 125
+            },
+            {
+              "id": 3,
+              "amount_cents": 150
+            },
+            {
+              "id": 4,
+              "amount_cents": 175
+            },
+            {
+              "id": 5,
+              "amount_cents": 100
+            },
+            {
+              "id": 6,
+              "amount_cents": 125
+            },
+            {
+              "id": 7,
+              "amount_cents": 150
+            },
+            {
+              "id": 8,
+              "amount_cents": 175
+            },
+            {
+              "id": 9,
+              "amount_cents": 100
+            },
+            {
+              "id": 10,
+              "amount_cents": 125
+            },
+            {
+              "id": 11,
+              "amount_cents": 150
+            },
+            {
+              "id": 12,
+              "amount_cents": 175
+            },
+            {
+              "id": 13,
+              "amount_cents": 100
+            },
+            {
+              "id": 14,
+              "amount_cents": 125
+            },
+            {
+              "id": 15,
+              "amount_cents": 150
+            },
+            {
+              "id": 16,
+              "amount_cents": 175
+            },
+            {
+              "id": 17,
+              "amount_cents": 100
+            },
+            {
+              "id": 18,
+              "amount_cents": 125
+            },
+            {
+              "id": 19,
+              "amount_cents": 150
+            },
+            {
+              "id": 20,
+              "amount_cents": 175
+            }
+          ]
+        }
+      },
+      "metrics": [
+        "sql.select.count"
+      ],
+      "input_size": 20,
+      "holdout": false
+    },
+    {
+      "key": "orders-empty",
+      "request": {
+        "method": "GET",
+        "path": "/orders?limit=5&offset=100"
+      },
+      "expect": {
+        "status": 200,
+        "json": {
+          "orders": []
+        }
+      },
+      "metrics": [
+        "sql.select.count"
+      ],
+      "input_size": 5,
+      "holdout": false
+    },
+    {
+      "key": "orders-page",
+      "request": {
+        "method": "GET",
+        "path": "/orders?limit=5&offset=3"
+      },
+      "expect": {
+        "status": 200,
+        "json": {
+          "orders": [
+            {
+              "id": 4,
+              "amount_cents": 175
+            },
+            {
+              "id": 5,
+              "amount_cents": 100
+            },
+            {
+              "id": 6,
+              "amount_cents": 125
+            },
+            {
+              "id": 7,
+              "amount_cents": 150
+            },
+            {
+              "id": 8,
+              "amount_cents": 175
+            }
+          ]
+        }
+      },
+      "metrics": [
+        "sql.select.count"
+      ],
+      "input_size": 5,
+      "holdout": true
+    },
+    {
+      "key": "support-ticket",
+      "request": {
+        "method": "POST",
+        "path": "/support/classify",
+        "json": {
+          "text": "Synthetic ticket A: the box arrived damaged."
+        }
+      },
+      "expect": {
+        "status": 200,
+        "json": {
+          "label": "returns"
+        }
+      },
+      "metrics": [
+        "inference.attempt.count"
+      ],
+      "holdout": false
+    },
+    {
+      "key": "support-holdout",
+      "request": {
+        "method": "POST",
+        "path": "/support/classify",
+        "json": {
+          "text": "Synthetic ticket B: charged twice for one order."
+        }
+      },
+      "expect": {
+        "status": 200,
+        "json": {
+          "label": "billing"
+        }
+      },
+      "metrics": [
+        "inference.attempt.count"
+      ],
+      "holdout": true
+    }
+  ],
+  "model_fixtures": [
+    {
+      "key": "classify-a",
+      "request": {
+        "model": "fixture-classifier-v1",
+        "messages": [
+          {
+            "role": "system",
+            "content": "Reply with one label: billing, returns or shipping."
+          },
+          {
+            "role": "user",
+            "content": "Synthetic ticket A: the box arrived damaged."
+          }
+        ]
+      },
+      "replies": [
+        {
+          "outcome": "success",
+          "content": "returns",
+          "usage": {
+            "input_tokens": 120,
+            "cached_read_tokens": 100,
+            "cache_write_tokens": 0,
+            "output_tokens": 5
+          }
+        }
+      ],
+      "repeat_last": true
+    },
+    {
+      "key": "classify-b",
+      "request": {
+        "model": "fixture-classifier-v1",
+        "messages": [
+          {
+            "role": "system",
+            "content": "Reply with one label: billing, returns or shipping."
+          },
+          {
+            "role": "user",
+            "content": "Synthetic ticket B: charged twice for one order."
+          }
+        ]
+      },
+      "replies": [
+        {
+          "outcome": "success",
+          "content": "billing",
+          "usage": {
+            "input_tokens": 120,
+            "cached_read_tokens": 100,
+            "cache_write_tokens": 0,
+            "output_tokens": 5
+          }
+        }
+      ],
+      "repeat_last": true
+    }
+  ],
+  "interventions": [
+    {
+      "key": "restore-single-attempt",
+      "kind": "retry_limit",
+      "env": {
+        "APP_CLASSIFY_ATTEMPTS": "1"
+      }
+    }
+  ],
+  "pricing": [
+    {
+      "model": "fixture-classifier-v1",
+      "region": "none",
+      "billing_tier": "fixture",
+      "as_of": "2026-12-01",
+      "usd_per_million": {
+        "uncached_input": "1.00",
+        "cached_read": "0.10",
+        "cache_write": "1.00",
+        "output": "2.00"
+      }
+    }
+  ]
+}

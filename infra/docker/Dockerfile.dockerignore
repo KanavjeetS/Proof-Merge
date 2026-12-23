@@ -1,0 +1,13 @@
+**
+!apps/web/**
+!packages/core/**
+!packages/adapters/**
+!evals/lab/**
+!services/**
+!infra/migrations/**
+!infra/docker/requirements.lock
+**/__pycache__
+apps/web/node_modules
+apps/web/dist
+apps/web/test-results
+apps/web/playwright-report

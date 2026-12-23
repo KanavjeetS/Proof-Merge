@@ -1,0 +1,12 @@
+{
+  "schema": 1,
+  "benchmarks": {
+    "proofmerge-lab-dev": {
+      "1": {
+        "policy_sha256": "fdbaa139cd97cce49802a573bf3e66f5e810320059435556ca0c7928c3e93fbd",
+        "registry_sha256": "29b8138c1ec7ccf0f0cd76546a1c5c5a48eb6d3d399dcefb6acab92a4e765a31",
+        "labels_sha256": "3458c0d592af642b07064672f56abce4cf6633063a20e256759a0815717e425d"
+      }
+    }
+  }
+}
