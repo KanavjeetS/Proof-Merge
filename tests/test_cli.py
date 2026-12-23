@@ -71,6 +71,25 @@ class CLITests(unittest.TestCase):
         with patch.dict(module, {"run_lab_with_evidence": lambda _: (base, base, {})}):
             module["test_proofmerge_regression"]()
 
+    def test_demo_rejects_revision_options_without_writing_evidence(self):
+        options = [("--repo", "."), ("--workload", "bundle"), ("--intervention", "fix")]
+        for flag, value in [*options, ("--base", "a"), ("--head", "b"), ("--mode", "merge-base"), ("--case", "")]:
+            with self.subTest(flag=flag):
+                code, output, errors = self.call("compare", "--demo", flag, value)
+                self.assertEqual((code, output), (3, ""))
+                self.assertIn(flag if flag != "--case" else "case", errors)
+        runs = Path(".proofmerge/runs")
+        self.assertFalse(runs.exists())
+
+        _, summary, _ = self.call("compare", "--demo", "--case", "orders-empty")
+        run_id = summary.split()[1]
+        for flag, value in options:
+            with self.subTest(replay=flag):
+                code, output, errors = self.call("replay", run_id, "--case", "orders-empty", flag, value)
+                self.assertEqual((code, output), (3, ""))
+                self.assertIn(flag, errors)
+        self.assertEqual(list(runs.iterdir()), [runs / run_id])
+
     def test_installed_demo_controls_include_legitimate_multiple_attempts(self):
         for case in ("orders-empty", "support-vote"):
             with self.subTest(case=case):
