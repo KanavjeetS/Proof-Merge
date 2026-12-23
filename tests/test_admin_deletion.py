@@ -3,14 +3,15 @@
 import json
 import tempfile
 import unittest
+from importlib.util import find_spec
 from pathlib import Path
 from unittest import mock
 from uuid import UUID, uuid4
 
-try:
-    import sqlalchemy
-except ModuleNotFoundError:
-    raise unittest.SkipTest("The control extra is not installed") from None
+if not all(find_spec(package) for package in ("fastapi", "sqlalchemy")):
+    raise unittest.SkipTest("The control extra is not installed")
+
+import sqlalchemy
 
 from services.admin import deletion
 from services.admin.__main__ import AdminError, run

@@ -72,8 +72,13 @@ def create_gateway_app() -> FastAPI:
     )
 
 
-def _base_app(title: str) -> FastAPI:
-    app = FastAPI(title=title, version="1", docs_url=None, redoc_url=None, openapi_url=None)
+class _ControlApp(FastAPI):
+    def openapi(self) -> dict:
+        return _openapi(self)
+
+
+def _base_app(title: str, app_type: type[FastAPI] = FastAPI) -> FastAPI:
+    app = app_type(title=title, version="1", docs_url=None, redoc_url=None, openapi_url=None)
     install_handlers(app)
 
     @app.get("/healthz", operation_id="getHealth", response_model=Health)
@@ -113,7 +118,7 @@ def build_control_app(
     oauth_client: OAuthClient | None = None,
     web_dir: Path | None = None,
 ) -> FastAPI:
-    app = _base_app("ProofMerge control API")
+    app = _base_app("ProofMerge control API", _ControlApp)
     app.state.context = Context(engine, org_id, PublicOrigin.parse(public_url), store, oauth_client)
 
     @app.get("/readyz", operation_id="getReadiness", response_model=Health)
@@ -125,7 +130,6 @@ def build_control_app(
     app.add_middleware(Guard, body_limit=lambda path: CONTROL_BODY_BYTES, headers=_control_headers)
     if web_dir is not None:
         mount_web(app, web_dir)
-    app.openapi = lambda: _openapi(app)  # type: ignore[method-assign]
     return app
 
 

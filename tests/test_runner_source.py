@@ -1,4 +1,5 @@
 import io
+import os
 import subprocess
 import tarfile
 import tempfile
@@ -8,7 +9,7 @@ from pathlib import Path
 from packages.adapters.sql import is_read, normalize, operation_label
 from services.runner.dependencies import check_dependencies, parse_lock
 from services.runner.revisions import pin_revisions
-from services.runner.source import SourceArchive, UnsupportedSource, export_tree
+from services.runner.source import SourceArchive, UnsupportedSource, _safe_path, export_tree
 from tests.repositories import commit, create, git
 
 
@@ -52,9 +53,15 @@ class SourceTests(unittest.TestCase):
                 git(self.repo, "reset", "-q", "--hard", sha)
 
     def test_refuses_unsafe_paths(self):
+        unsafe_path = b"a\\..\\b"
+        if os.name == "nt":
+            # Git for Windows rejects this tree entry before it reaches the exporter.
+            with self.assertRaisesRegex(UnsupportedSource, "unsafe path"):
+                _safe_path(unsafe_path)
+            return
         sha = commit(self.repo, {"a.txt": "x"})
         blob = git(self.repo, "rev-parse", f"{sha}:a.txt")
-        entry = f"100644 blob {blob}\ta\\..\\b".encode() + b"\0"
+        entry = f"100644 blob {blob}\t".encode() + unsafe_path + b"\0"
         made = subprocess.run(["git", "mktree", "-z"], cwd=self.repo, input=entry, capture_output=True, check=True)
         with self.assertRaisesRegex(UnsupportedSource, "unsafe path"):
             export_tree(self.repo, made.stdout.decode().strip())
