@@ -23,6 +23,7 @@ class MigrationTests(unittest.TestCase):
             cwd=ROOT, env=environment, capture_output=True, text=True, timeout=60, check=False,
         )
         self.assertEqual(result.returncode, 0, result.stderr)
+        return result.stdout
 
     def query(self, statement):
         from sqlalchemy import create_engine
@@ -32,6 +33,15 @@ class MigrationTests(unittest.TestCase):
         with engine.connect() as connection:
             return connection.exec_driver_sql(statement).fetchall()
 
+    def execute(self, script):
+        import psycopg2
+
+        connection = psycopg2.connect(URL.replace("+psycopg2", ""))
+        self.addCleanup(connection.close)
+        connection.autocommit = True
+        with connection.cursor() as cursor:
+            cursor.execute(script)
+
     def test_reversible_and_reapplicable_from_the_previous_schema(self):
         self.alembic("downgrade", "0001_control_plane")
         self.assertEqual(self.query("SELECT to_regclass('proofmerge.web_sessions')"), [(None,)])
@@ -39,6 +49,17 @@ class MigrationTests(unittest.TestCase):
         self.alembic("downgrade", "base")
         self.alembic("upgrade", "head")
         self.assertEqual(self.query("SELECT version_num FROM proofmerge.alembic_version"), [("0005_check_selection",)])
+
+    def test_the_sql_generated_for_review_builds_the_same_schema(self):
+        constraints = """
+            SELECT conrelid::regclass::text, conname, pg_get_constraintdef(oid) FROM pg_constraint
+            WHERE connamespace = 'proofmerge'::regnamespace ORDER BY 1, 2
+        """
+        expected = self.query(constraints)
+        self.alembic("downgrade", "base")
+        script = self.alembic("upgrade", "head", "--sql")
+        self.execute(f"SET ROLE proofmerge_owner; DROP TABLE proofmerge.alembic_version; {script}")
+        self.assertEqual(self.query(constraints), expected)
 
     def test_every_tenant_table_forces_row_security(self):
         unprotected = self.query("""
