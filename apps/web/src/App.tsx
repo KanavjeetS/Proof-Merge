@@ -16,7 +16,7 @@ import { csrfHeaders, Session } from './session';
 
 function SignIn({ signedOut }: { signedOut: boolean }) {
   return (
-    <main id="main" className="page">
+    <main id="main" className="page access">
       <PageHeading title="Sign in">Sign in to ProofMerge</PageHeading>
       <p>
         {signedOut ? 'Your session ended. ' : ''}
@@ -99,7 +99,14 @@ function Shell({ session, onSignedOut }: { session: Schemas['SessionView']; onSi
     <Session.Provider value={context}>
       <a className="skip" href="#main">Skip to content</a>
       <header className="top">
-        <Link className="brand" to="/">ProofMerge</Link>
+        <Link className="brand" to="/">
+          <svg width="32" height="32" viewBox="0 0 32 32" fill="none" aria-hidden="true">
+            <rect width="32" height="32" rx="10" fill="#5238d5" />
+            <path d="M9 8v16M9 19c0-7 14-1 14-11" stroke="white" strokeWidth="2.3" />
+            <circle cx="9" cy="8" r="3" fill="white" /><circle cx="9" cy="24" r="3" fill="white" />
+            <circle cx="23" cy="8" r="3.4" fill="#64f6da" />
+          </svg>
+          ProofMerge</Link>
         {repo ? (
           <>
             <select
@@ -108,7 +115,9 @@ function Shell({ session, onSignedOut }: { session: Schemas['SessionView']; onSi
               onChange={(event) => {
                 const next = session.repositories.find((item) => item.id === event.target.value)!;
                 setRepoId(next.id);
-                void navigate(sectionPath(next.role === 'finance' ? 'cost' : section, next.id));
+                const restricted = section === 'settings' || section === 'audit';
+                const destination = restricted && next.role !== 'owner' ? 'runs' : section;
+                void navigate(sectionPath(next.role === 'finance' ? 'cost' : destination, next.id));
               }}
             >
               {session.repositories.map((item) => <option key={item.id} value={item.id}>{item.full_name}</option>)}
