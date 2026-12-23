@@ -23,7 +23,7 @@ def _run(
     if original is not None and driver.image() != original["manifest"]["runner"]["image"]:
         raise ValueError("The original runner image is unavailable, so this would not be a replay")
     request = Request(
-        args.repo, base, head, policy, bundle, cases, intervention,
+        args.repo or Path("."), base, head, policy, bundle, cases, intervention,
         "explicit" if mode == "explicit" else "merge_base", verifies,
     )
     try:

@@ -39,7 +39,7 @@ def parser() -> argparse.ArgumentParser:
     comparison.add_argument("--case")
     comparison.add_argument("--policy", type=Path)
     _revision_options(comparison)
-    comparison.add_argument("--mode", choices=("merge-base", "explicit"), default="merge-base",
+    comparison.add_argument("--mode", choices=("merge-base", "explicit"),
                             help="Compare the head with its merge base (default) or with the exact base")
 
     verify = commands.add_parser("verify-patch", help="Compare a new head with the original base of a failed run")
@@ -68,9 +68,16 @@ def parser() -> argparse.ArgumentParser:
 
 
 def _revision_options(command: argparse.ArgumentParser) -> None:
-    command.add_argument("--repo", type=Path, default=Path("."), help="Trusted local clone with complete history")
+    command.add_argument("--repo", type=Path, help="Trusted local clone with complete history")
     command.add_argument("--workload", type=Path, help="Workload bundle directory from the approved base")
     command.add_argument("--intervention", help="Registered intervention to test with a no-op control")
+
+
+def _check_lab_options(args: argparse.Namespace) -> None:
+    """Never present synthetic results as a comparison of a user-supplied repository."""
+    for option in ("repo", "workload", "intervention", "base", "head", "mode"):
+        if getattr(args, option, None) is not None:
+            raise ValueError(f"--{option} is only valid for revision runs, not the bundled lab")
 
 
 def load_policy(path: Path | None) -> dict:
@@ -126,9 +133,8 @@ def run(args: argparse.Namespace) -> int:
     elif args.command == "compare":
         policy = load_policy(args.policy)
         if args.demo:
-            if args.base or args.head or args.workload:
-                raise ValueError("Use either --demo or --base, --head and --workload")
-            if args.case and args.case not in CASES:
+            _check_lab_options(args)
+            if args.case is not None and args.case not in CASES:
                 raise ValueError("The selected case is absent from the bundled lab")
             return store(args.runs_dir, policy, lab.compare_lab(policy, args.case))
         if not (args.base and args.head and args.workload):
@@ -150,8 +156,11 @@ def run(args: argparse.Namespace) -> int:
         original = load_run(args.runs_dir, args.run)
         if args.case not in original["manifest"]["cases"]:
             raise ValueError("The selected case is absent from the original run")
-        rerun = revisions.replay if original["manifest"]["mode"] == revisions.MODE else lab.replay_lab
-        result = rerun(original, args.case, args)
+        if original["manifest"]["mode"] == revisions.MODE:
+            result = revisions.replay(original, args.case, args)
+        else:
+            _check_lab_options(args)
+            result = lab.replay_lab(original, args.case, args)
         return store(args.runs_dir, original["policy"], result, parent_id=args.run)
     elif args.command == "verify-patch":
         original = load_run(args.runs_dir, args.run)
