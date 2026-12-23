@@ -1,0 +1,143 @@
+# Single-host control plane. Copy infra/.env.example to infra/.env, fill it in, then follow infra/README.md.
+# Put a TLS-terminating proxy in front of the published loopback ports.
+name: proofmerge
+
+x-service: &service
+  image: ${PROOFMERGE_IMAGE:-proofmerge-control:local}
+  restart: unless-stopped
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  tmpfs: ["/tmp:size=64m,mode=1777"]
+  pids_limit: 256
+  mem_limit: 512m
+  logging: {driver: json-file, options: {max-size: 10m, max-file: "5"}}
+
+x-ready: &ready
+  interval: 10s
+  timeout: 3s
+  retries: 6
+  start_period: 20s
+
+services:
+  db:
+    image: postgres:16-alpine@sha256:20edbde7749f822887a1a022ad526fde0a47d6b2be9a8364433605cf65099416
+    restart: unless-stopped
+    environment:
+      POSTGRES_PASSWORD: ${PROOFMERGE_ADMIN_DB_PASSWORD:?set PROOFMERGE_ADMIN_DB_PASSWORD}
+      POSTGRES_DB: proofmerge
+      POSTGRES_INITDB_ARGS: --data-checksums --auth-host=scram-sha-256
+    command: [postgres, -c, "log_parameter_max_length=0", -c, "log_parameter_max_length_on_error=0", -c, "max_connections=160"]
+    volumes: ["database:/var/lib/postgresql/data"]
+    networks: [data]
+    shm_size: 128m
+    mem_limit: 1g
+    # The first start runs a temporary server that listens only on the socket, so check over TCP.
+    healthcheck: {<<: *ready, start_period: 180s, test: [CMD, pg_isready, -h, 127.0.0.1, -U, postgres, -d, proofmerge]}
+
+  prepare-database:
+    image: postgres:16-alpine@sha256:20edbde7749f822887a1a022ad526fde0a47d6b2be9a8364433605cf65099416
+    restart: "no"
+    entrypoint: [sh, /sql/prepare-database.sh]
+    environment:
+      PGHOST: db
+      PGUSER: postgres
+      PGDATABASE: proofmerge
+      PGPASSWORD: ${PROOFMERGE_ADMIN_DB_PASSWORD}
+      PROOFMERGE_MIGRATE_DB_PASSWORD: ${PROOFMERGE_MIGRATE_DB_PASSWORD:?}
+      PROOFMERGE_API_DB_PASSWORD: ${PROOFMERGE_API_DB_PASSWORD:?}
+      PROOFMERGE_GATEWAY_DB_PASSWORD: ${PROOFMERGE_GATEWAY_DB_PASSWORD:?}
+      PROOFMERGE_WEBHOOK_DB_PASSWORD: ${PROOFMERGE_WEBHOOK_DB_PASSWORD:?}
+      PROOFMERGE_WORKER_DB_PASSWORD: ${PROOFMERGE_WORKER_DB_PASSWORD:?}
+    volumes:
+      - ./migrations/bootstrap.sql:/sql/bootstrap.sql:ro
+      - ./docker/logins.sql:/sql/logins.sql:ro
+      - ./docker/prepare-database.sh:/sql/prepare-database.sh:ro
+    networks: [data]
+    depends_on: {db: {condition: service_healthy}}
+
+  migrate:
+    <<: *service
+    build: {context: .., dockerfile: infra/docker/Dockerfile}
+    restart: "no"
+    command: [python, -m, alembic, -c, infra/migrations/alembic.ini, upgrade, head]
+    environment:
+      PROOFMERGE_MIGRATION_DATABASE_URL: postgresql+psycopg2://proofmerge_migrate_login:${PROOFMERGE_MIGRATE_DB_PASSWORD}@db/proofmerge
+    networks: [data]
+    depends_on: {prepare-database: {condition: service_completed_successfully}}
+
+  # Operator commands, for example: docker compose run --rm admin create-org --slug acme
+  admin:
+    <<: *service
+    profiles: [admin]
+    restart: "no"
+    entrypoint: [python, -m, services.admin]
+    environment:
+      PROOFMERGE_ADMIN_DATABASE_URL: postgresql+psycopg2://proofmerge_migrate_login:${PROOFMERGE_MIGRATE_DB_PASSWORD}@db/proofmerge
+      PROOFMERGE_ORG_ID: ${PROOFMERGE_ORG_ID:-}
+    # Deleting a repository removes its evidence too.
+    volumes: ["evidence:/var/lib/proofmerge/evidence"]
+    networks: [data]
+
+  ingress:
+    <<: *service
+    command: [uvicorn, "services.api.app:create_app", --factory, --host, 0.0.0.0, --port, "8001", --no-server-header, --no-access-log]
+    environment:
+      PROOFMERGE_WEBHOOK_DATABASE_URL: postgresql+psycopg2://proofmerge_webhook_login:${PROOFMERGE_WEBHOOK_DB_PASSWORD}@db/proofmerge
+      PROOFMERGE_GITHUB_WEBHOOK_SECRET: ${PROOFMERGE_GITHUB_WEBHOOK_SECRET:?}
+    ports: ["127.0.0.1:${PROOFMERGE_INGRESS_PORT:-8001}:8001"]
+    networks: [data, edge]
+    depends_on: {migrate: {condition: service_completed_successfully}}
+    healthcheck: {<<: *ready, test: [CMD, python, -c, "import socket; socket.create_connection(('127.0.0.1', 8001), 2)"]}
+
+  api:
+    <<: *service
+    environment:
+      PROOFMERGE_API_DATABASE_URL: postgresql+psycopg2://proofmerge_api_login:${PROOFMERGE_API_DB_PASSWORD}@db/proofmerge
+      PROOFMERGE_ORG_ID: ${PROOFMERGE_ORG_ID:-}
+      PROOFMERGE_PUBLIC_URL: ${PROOFMERGE_PUBLIC_URL:?}
+      PROOFMERGE_GITHUB_CLIENT_ID: ${PROOFMERGE_GITHUB_CLIENT_ID:-}
+      PROOFMERGE_GITHUB_CLIENT_SECRET: ${PROOFMERGE_GITHUB_CLIENT_SECRET:-}
+    volumes: ["evidence:/var/lib/proofmerge/evidence:ro"]
+    ports: ["127.0.0.1:${PROOFMERGE_API_PORT:-8000}:8000"]
+    networks: [data, edge]
+    depends_on: {migrate: {condition: service_completed_successfully}}
+    healthcheck: {<<: *ready, test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/readyz', timeout=2)"]}
+
+  gateway:
+    <<: *service
+    command: [uvicorn, "services.api.app:create_gateway_app", --factory, --host, 0.0.0.0, --port, "8002", --no-server-header, --no-access-log]
+    environment:
+      PROOFMERGE_GATEWAY_DATABASE_URL: postgresql+psycopg2://proofmerge_gateway_login:${PROOFMERGE_GATEWAY_DB_PASSWORD}@db/proofmerge
+      PROOFMERGE_ORG_ID: ${PROOFMERGE_ORG_ID:-}
+    volumes: ["evidence:/var/lib/proofmerge/evidence"]
+    ports: ["127.0.0.1:${PROOFMERGE_GATEWAY_PORT:-8002}:8002"]
+    networks: [data, edge]
+    depends_on: {migrate: {condition: service_completed_successfully}}
+    healthcheck: {<<: *ready, test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8002/readyz', timeout=2)"]}
+
+  worker:
+    <<: *service
+    command: [python, -m, services.worker]
+    stop_grace_period: 45s
+    environment:
+      PROOFMERGE_WORKER_DATABASE_URL: postgresql+psycopg2://proofmerge_worker_login:${PROOFMERGE_WORKER_DB_PASSWORD}@db/proofmerge
+      PROOFMERGE_ORG_ID: ${PROOFMERGE_ORG_ID:-}
+      PROOFMERGE_PUBLIC_URL: ${PROOFMERGE_PUBLIC_URL}
+      PROOFMERGE_GITHUB_APP_ID: ${PROOFMERGE_GITHUB_APP_ID:-}
+      PROOFMERGE_GITHUB_PRIVATE_KEY_FILE: ${PROOFMERGE_GITHUB_APP_ID:+/run/secrets/github-app-key}
+      PROOFMERGE_METRICS_ADDR: 0.0.0.0:9464
+    volumes:
+      - evidence:/var/lib/proofmerge/evidence
+      - ${PROOFMERGE_GITHUB_PRIVATE_KEY_PATH:-/dev/null}:/run/secrets/github-app-key:ro
+    networks: [data, edge]
+    depends_on: {migrate: {condition: service_completed_successfully}}
+    healthcheck: {<<: *ready, test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:9464/healthz', timeout=2)"]}
+
+networks:
+  data: {internal: true}
+  edge: {}
+
+volumes:
+  database: {}
+  evidence: {}
