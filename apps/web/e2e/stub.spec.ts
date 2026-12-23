@@ -335,3 +335,29 @@ test('a finding key with escapes reaches the API encoded once more', async ({ pa
   await expect(page.getByRole('alert')).toContainText('Finding not found');
   expect(asked).toBe(`/v1/runs/${RUN}/findings/${encodeURIComponent(key)}`);
 });
+
+test('overview excludes obsolete failures and resets the filtered page', async ({ page }) => {
+  await stub(page, {
+    [`GET /v1/repos/${REPO}/runs`]: (route) => json(route, {
+      items: [data.summary({ current: false }), data.summary({ id: NEWER, verdict: 'pass' })],
+      next_cursor: null,
+    }),
+  });
+  await page.goto(`/repos/${REPO}?author=reviewer&cursor=next`);
+  const overview = page.getByRole('region', { name: 'Run overview' });
+  await expect(overview.locator('.fail dd')).toHaveText('0');
+  await expect(overview.locator('.pass dd')).toHaveText('1');
+  await expect(overview.getByRole('link')).toHaveCount(0);
+  await page.getByRole('button', { name: 'Reset filters' }).click();
+  await expect(page).toHaveURL(`/repos/${REPO}`);
+});
+
+test('setup shows progress and switching from owner settings respects the new role', async ({ page }) => {
+  await stub(page);
+  await page.goto(`/setup?repo_id=${REPO}`);
+  await expect(page.getByRole('progressbar')).toHaveAttribute('max', '4');
+  await expect(page.getByText(/Next step —/)).toBeVisible();
+  await page.goto(`/repos/${REPO}/settings`);
+  await page.getByRole('combobox', { name: 'Repository' }).selectOption(NEWER);
+  await expect(page).toHaveURL(`/repos/${NEWER}`);
+});
