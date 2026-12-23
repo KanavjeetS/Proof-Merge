@@ -1,43 +1,86 @@
 # ProofMerge
 
-ProofMerge is a local-first verifier for Python API changes. It compares paired workloads and produces evidence a reviewer can reproduce when SQL work or inference attempts increase.
+ProofMerge shows whether a change to a Python API does more work than before. It sends the same requests to the old and
+the new revision, checks that the answers are still right, and counts SQL reads and model calls outside the application.
+When the count grows past your budget, you get the request, the first statement that differs and a command to reproduce it.
 
-## Run the bundled lab
+```text
+fail 3f1c…
+orders-20 sql.select.count: 1 -> 21
+```
 
-Use Python 3.11. The lab runs synthetic HTTP workloads on loopback with fresh SQLite databases and simulated model responses.
+It answers with one of three verdicts. `pass` needs complete evidence from three fresh pairs. `fail` needs the same
+violation in all three. Everything else is `inconclusive`, with the reason.
+
+## Try it
+
+You need Python 3.11. The bundled lab needs no account, database, Docker or network.
 
 ```text
 python -m pip install .
-proofmerge doctor
-proofmerge init
 proofmerge compare --demo --case orders-20
 ```
 
-The deliberate regression produces exit code `1` and reports 1 → 21 SELECTs. The independent oracle verifies the same amounts and order. Copy the run UUID from the first output line to replay or export its evidence.
+This runs a deliberate N+1 regression on synthetic data, so it exits with 1. Take the run ID from the first line to
+reproduce or share it.
 
 ```text
-proofmerge replay RUN_UUID --case orders-20
-proofmerge export RUN_UUID --format markdown
-proofmerge export RUN_UUID --format json
-proofmerge export RUN_UUID --format pytest --case orders-20
+proofmerge replay RUN_ID --case orders-20
+proofmerge export RUN_ID --format markdown
+proofmerge export RUN_ID --format pytest --case orders-20
 ```
 
-The generated pytest case fails on the bundled regression. Run all scenarios with `proofmerge compare --demo` or reproduce simulated duplicate inference calls with `--case support-duplicate`. The `support-timeout` fixture checks the expected response to a simulated provider timeout and records the attempted call with unknown billing. A timeout that prevents the verifier from measuring a required observation yields incomplete evidence.
+`proofmerge compare --demo` runs every scenario, including duplicated model calls. Those are simulated: ProofMerge never
+calls a provider or spends money by default.
 
-Reports default to `.proofmerge/runs`. To use a different directory, pass `--runs-dir PATH` before the subcommand for compare, replay and export. Substitute your path for `<RUNS_DIR>` when copying a replay command from a custom store. Exit codes `0`, `1`, `2`, `3` and `4` represent pass, reproduced violation, incomplete evidence, configuration or infrastructure error, and cancellation.
+## Compare your own revisions
 
-Run the implementation checks with `python -m unittest discover -s tests`. The Git revision execution milestone requires the disposable Linux runner and its verification gates. See the [GitHub Actions security guidance](https://docs.github.com/en/actions/reference/security/secure-use) for the workflow trust boundary.
+You need Docker 28 or newer with Linux containers, a complete local clone and [a workload](docs/workloads.md).
 
-## Revision and control-plane foundations
+```text
+proofmerge compare --repo PATH --base FULL_SHA --head FULL_SHA --workload DIR
+```
 
-`proofmerge pin --repo PATH --base FULL_SHA --head FULL_SHA` reads commit, tree and merge-base IDs from a complete local repository with a recent Git. It checks metadata without changing the checkout. The revision execution and intervention gates are tracked in [plan.md](plan.md).
+Each measurement starts new containers for the application and its database, with no internet access, and removes them
+afterwards. Your checkout is never touched.
 
-The [database setup](infra/migrations/README.md) covers the PostgreSQL migration, role setup and disposable verification. For an enrolled test GitHub App, install the control-plane extra with `python -m pip install ".[control]"`. Set `PROOFMERGE_WEBHOOK_DATABASE_URL` to the PostgreSQL login granted the webhook role and inject `PROOFMERGE_GITHUB_WEBHOOK_SECRET` from the installation's secret store. Start ingress with `uvicorn services.api.app:create_app --factory`. The ingress route is `POST /v1/github/events`. It records verified deliveries for registered installations for later processing.
+```text
+proofmerge replay RUN_ID --case orders-20 --repo PATH --workload DIR
+proofmerge compare ... --intervention KEY
+proofmerge verify-patch RUN_ID --head FIXED_SHA --repo PATH --workload DIR
+```
 
-## Project references
+The second command tests a suspected cause, and the third checks a fix against the original base on every case.
 
-The [delivery plan](plan.md) tracks the offline lab, isolated revision runner, control plane, GitHub checks, dashboard, pilot, and production release gates. See [AGENTS.md](AGENTS.md) for contributor and agent instructions.
+> [!WARNING]
+> Docker containers share a kernel with your machine. Compare only revisions you would be willing to run yourself.
 
-- [Product requirements](ProofMerge-PRD.md)
-- [System design](ProofMerge-Architecture.md)
-- [Evaluation protocol](ProofMerge-Evaluations.md)
+| Exit code | Meaning |
+| --- | --- |
+| 0 | Pass |
+| 1 | Reproduced violation |
+| 2 | Inconclusive evidence |
+| 3 | Configuration or infrastructure error |
+| 4 | Cancelled |
+
+Reports go to `.proofmerge/runs`, or to the directory you pass before the subcommand with `--runs-dir`. They hold counts,
+fingerprints and operation names, but no SQL values, prompts, headers or response bodies.
+
+## Run it for a team
+
+The control plane receives pull requests from a GitHub App, hands runs to your runners, publishes checks and serves a
+dashboard. Checks are advisory until a repository owner turns on enforcement. See the
+[operations guide](infra/README.md), and read the [threat model](docs/threat-model.md) before you connect a repository.
+
+## Status
+
+This is a release candidate that has not run against live GitHub or in a hosted account. It has not been scored on an
+independent benchmark either, so keep checks advisory. The [delivery plan](plan.md) lists what is verified and what is open.
+
+## More
+
+- [Write a workload](docs/workloads.md)
+- [Develop ProofMerge](docs/development.md)
+- [Evaluate it](docs/evaluation.md)
+- [Product requirements](ProofMerge-PRD.md), [architecture](ProofMerge-Architecture.md) and
+  [evaluation protocol](ProofMerge-Evaluations.md)

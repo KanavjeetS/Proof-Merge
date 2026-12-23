@@ -10,10 +10,19 @@ Authoritative inputs are the [product requirements](ProofMerge-PRD.md), [archite
 
 ## Delivery status
 
-- The repository foundation is on `main`. [Offline lab PR #1](https://github.com/KanavjeetS/Proof-Merge/pull/1) is in draft review. The bundled fixture reproduced 1 → 21 SQLite SELECTs and 1 → 2 simulated inference attempts with the expected responses. Wheel installation, replay, evidence exports and Linux CI have been exercised.
-- Phase 2 has immutable metadata pinning. Disposable Linux guest execution, arbitrary revisions, interventions and linked patch verification remain open.
-- Phase 3 has its initial migration, role grants, a signed GitHub receipt path, and basic lease claim and heartbeat. The user-facing run and policy API, OAuth, outbox processor, artifact lifecycle, and runner completion are pending.
-- The webhook entry point starts Phase 4. Check publication, dashboard, test installation, pilots and hosting remain pending.
+Built and tested locally means that the code and its automated tests exist. A phase's gate is met only when the evidence in its row does too.
+
+|Phase|State|Still open|
+|---|---|---|
+|0. Repository and contracts|Done||
+|1. Offline lab|Done. [PR #1](https://github.com/KanavjeetS/Proof-Merge/pull/1) holds the first version|Review and merge|
+|2. Revision execution and intervention|Built: pinned revisions, disposable Docker guests, PostgreSQL and gateway telemetry, registered interventions with no-op controls, linked replays. All nine guest scenarios pass on Docker Desktop, with a longer time limit because of a slow disk|Two clean runs on a Linux host within the 15 minute limit. A virtual machine driver, which fork pull requests need|
+|3. Control plane|Built and tested on PostgreSQL 16: API, leases, evidence, retention, deletion. The load and restore drills pass locally|Point-in-time recovery, and the drills on the hosting account|
+|4. GitHub integration and UI|Built: webhooks, intake, checks, dashboard. Tested against a simulated GitHub and in Chromium|A test GitHub App installation and a real pull request|
+|5. Pilot and hardening|Built: case registry, scorer, threat model. The synthetic benchmark runs and, as intended, does not pass the release gate|Independent holdout cases, maintainer interviews, the advisory pilot, a penetration test|
+|6. Controlled release|Built: container image, Compose deployment, runner service unit, CI. The deployment test passes locally, from installation to restoring a backup on an empty server|A first CI run. Hosting decisions, Terraform, canary, owner approval|
+
+Enforcement stays off until the phase 5 gate passes. Decisions made on the way are in [docs/decisions](docs/decisions), and the known limits are in the [threat model](docs/threat-model.md).
 
 ## Milestones and dependency order
 

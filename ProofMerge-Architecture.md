@@ -117,10 +117,10 @@ Within tenant scope, claim a queued row with SELECT FOR UPDATE SKIP LOCKED order
 Official references reviewed for this design. Recheck contracts against pinned versions before implementation.
 1. [GitHub Actions trust boundaries](https://docs.github.com/en/actions/reference/security/secure-use)
 2. [GitHub check runs and permissions](https://docs.github.com/en/rest/checks/runs)
-3. [Webhook delivery handling](https://www.postgresql.org/docs/current/ddl-rowsecurity.html)
-4. [PostgreSQL row security](https://opentelemetry.io/docs/specs/semconv/gen-ai/gen-ai-spans/)
-5. [OpenTelemetry GenAI conventions and migration](https://platform.openai.com/docs/guides/prompt-caching)
-6. [OpenAI prompt caching](https://docs.vllm.ai/en/latest/usage/metrics/)
-7. [vLLM production metrics](https://docs.github.com/en/webhooks/using-webhooks/best-practices-for-using-webhooks)
+3. [Webhook delivery handling](https://docs.github.com/en/webhooks/using-webhooks/best-practices-for-using-webhooks)
+4. [PostgreSQL row security](https://www.postgresql.org/docs/current/ddl-rowsecurity.html)
+5. [OpenTelemetry GenAI conventions and migration](https://opentelemetry.io/docs/specs/semconv/gen-ai/gen-ai-spans/)
+6. [OpenAI prompt caching](https://platform.openai.com/docs/guides/prompt-caching)
+7. [vLLM production metrics](https://docs.vllm.ai/en/latest/usage/metrics/)
 
 Comparable approaches worth testing against the same fixtures include [AgentCI](https://github.com/Jasvina/agentci) for replay, [Braintrust](https://www.braintrust.dev/articles/llm-eval-pipeline-github-actions) for evaluation comparisons and [CI Guardrail](https://github.com/wartzar-bee/ci-guardrail) for cost checks. The product hypothesis is that controlled interventions and runnable evidence reduce diagnosis time beyond a trace diff. This is unproven.

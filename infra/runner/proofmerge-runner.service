@@ -1,0 +1,23 @@
+[Unit]
+Description=ProofMerge runner
+After=network-online.target docker.service
+Wants=network-online.target
+Requires=docker.service
+
+[Service]
+User=proofmerge
+SupplementaryGroups=docker
+WorkingDirectory=/opt/proofmerge
+ExecStart=/opt/proofmerge/.venv/bin/python -m services.runner.agent --config /etc/proofmerge/runner.json
+Restart=on-failure
+RestartSec=10
+TimeoutStopSec=90
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/proofmerge
+
+[Install]
+WantedBy=multi-user.target
