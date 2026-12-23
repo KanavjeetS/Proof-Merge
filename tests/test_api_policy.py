@@ -1,8 +1,12 @@
 """Policy versions, audit history, setup checks and workloads."""
 
+import unittest
 from concurrent.futures import ThreadPoolExecutor
 
-from fastapi.testclient import TestClient
+try:
+    from fastapi.testclient import TestClient
+except ModuleNotFoundError:
+    raise unittest.SkipTest("The control extra is not installed") from None
 
 from packages.core.policy import DEFAULT_POLICY, SQL_READS
 from tests.support import requires_database

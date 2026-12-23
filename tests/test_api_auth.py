@@ -1,9 +1,13 @@
 import base64
 import hashlib
+import unittest
 from urllib.parse import parse_qs, urlsplit
 
-import httpx
-from fastapi.testclient import TestClient
+try:
+    import httpx
+    from fastapi.testclient import TestClient
+except ModuleNotFoundError:
+    raise unittest.SkipTest("The control extra is not installed") from None
 
 from services.api.app import build_control_app
 from services.api.context import OAuthClient

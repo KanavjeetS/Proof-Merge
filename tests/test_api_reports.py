@@ -2,9 +2,13 @@
 
 import asyncio
 import json
+import unittest
 from urllib.parse import quote
 
-import httpx
+try:
+    import httpx
+except ModuleNotFoundError:
+    raise unittest.SkipTest("The control extra is not installed") from None
 
 from tests.support import requires_database
 from tests.test_api_app import ORIGIN, ApiCase, assert_problem

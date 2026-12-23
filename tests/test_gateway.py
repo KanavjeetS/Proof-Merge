@@ -1,6 +1,12 @@
 """The runner lifecycle over HTTP under the gateway role."""
 
+import unittest
 from uuid import uuid4
+
+try:
+    import sqlalchemy  # noqa: F401
+except ModuleNotFoundError:
+    raise unittest.SkipTest("The control extra is not installed") from None
 
 from evals.lab.workloads import lab_evidence
 from tests.support import requires_database

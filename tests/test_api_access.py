@@ -1,6 +1,12 @@
 """The role matrix for every browser route, including revoked and foreign resources."""
 
+import unittest
 from uuid import uuid4
+
+try:
+    import sqlalchemy  # noqa: F401
+except ModuleNotFoundError:
+    raise unittest.SkipTest("The control extra is not installed") from None
 
 from tests.support import requires_database
 from tests.test_api_app import ApiCase, assert_problem
