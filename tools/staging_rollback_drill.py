@@ -6,24 +6,21 @@ import argparse
 import base64
 import hashlib
 import hmac
-import http.server
 import io
 import json
 import os
 import re
 import secrets
-import socket
-import ssl
 import subprocess
 import tarfile
 import tempfile
-import threading
 import time
 from pathlib import Path
-from urllib.parse import urlsplit
 from uuid import UUID, uuid4
 
 import httpx
+
+from tools.staging_fixture_transport import MAX_BODY, MAX_WIRE, ORIGIN, isolated_routes, unpublished, wire_request
 
 REPO = "KanavjeetS/Proof-Merge"
 BRANCH = "codex/enterprise-evidence-hardening"
@@ -36,22 +33,7 @@ BASE_IMAGES = (
     "python:3.11-slim-bookworm@sha256:239247b4474bd06f64928957080b8b3f0e6b889288c1d1c9cbe77ad489628254",
 )
 SERVICES = ("api", "gateway", "ingress", "worker")
-CONTAINER_PORTS = {"api": 8000, "ingress": 8001, "gateway": 8002}
 VOLUME_TARGETS = {"database": "/var/lib/postgresql/data", "evidence": "/var/lib/proofmerge/evidence"}
-PORTS = {"api": 18100, "ingress": 18101, "gateway": 18102}
-TLS_PORT = 18443
-ORIGIN = f"https://127.0.0.1:{TLS_PORT}"
-HOP = {
-    "connection",
-    "keep-alive",
-    "proxy-authenticate",
-    "proxy-authorization",
-    "te",
-    "trailer",
-    "transfer-encoding",
-    "upgrade",
-    "content-length",
-}
 
 
 def check(ok: object, label: str) -> None:
@@ -135,11 +117,54 @@ def archive(ref: str, dest: Path) -> None:
         tar.extractall(dest, members=members, filter="data")
 
 
-class LocalProxy:
-    """Fixture-only HTTPS transport; local self-signed cert trusted by the test client."""
+class FixtureClient:
+    """Host orchestrator sends bounded JSON via docker exec stdin into a confined helper."""
 
-    def __init__(self, directory: Path):
-        self.cert, key = directory / "cert.pem", directory / "key.pem"
+    def __init__(self, drill):
+        self.drill = drill
+        self.container = ""
+        self.session = ""
+
+    def open(self):
+        d = self.drill
+        # Use the exact already-built candidate image, only as a trusted fixture transport.
+        self.container = (
+            d.docker(
+                "run",
+                "-d",
+                "--name",
+                f"{d.project}-fixture-client",
+                "--label",
+                f"proofmerge.rollback.helper={d.project}",
+                "--pull",
+                "never",
+                "--network",
+                f"{d.project}_edge",
+                "--read-only",
+                "--tmpfs",
+                "/tmp:rw,noexec,nosuid,nodev,size=16m,mode=0700,uid=10001,gid=10001",  # noqa: S108
+                "--user",
+                "10001:10001",
+                "--cap-drop",
+                "ALL",
+                "--security-opt",
+                "no-new-privileges:true",
+                "--pids-limit",
+                "64",
+                "--memory",
+                "256m",
+                d.image_ids["candidate"],
+                "python",
+                "-B",
+                "-c",
+                "import time; time.sleep(2500)",
+            )
+            .decode()
+            .strip()
+        )
+        self.verify("baseline")
+        # Local fixture certificate: generated once, transferred only via stdin into private tmpfs.
+        cert, key = d.scratch / "cert.pem", d.scratch / "key.pem"
         subprocess.run(
             [
                 "openssl",
@@ -153,7 +178,7 @@ class LocalProxy:
                 "-keyout",
                 str(key),
                 "-out",
-                str(self.cert),
+                str(cert),
                 "-subj",
                 "/CN=127.0.0.1",
                 "-addext",
@@ -163,71 +188,167 @@ class LocalProxy:
             capture_output=True,
             timeout=30,
         )
-
-        class Handler(http.server.BaseHTTPRequestHandler):
-            timeout = 15
-
-            def log_message(self, *_args):
-                # Never print cookie, bearer, URL/query or body.
-                return
-
-            def forward(self):
-                parsed = urlsplit(self.path)
-                if parsed.netloc or parsed.scheme or not self.path.startswith("/") or self.path.startswith("//"):
-                    self.send_error(400)
-                    return
-                if self.headers.get("Transfer-Encoding"):
-                    self.send_error(400)
-                    return
-                n = int(self.headers.get("Content-Length", "0"))
-                if n < 0 or n > 16 * 1024 * 1024:
-                    self.send_error(413)
-                    return
-                upstream = (
-                    "ingress"
-                    if parsed.path == "/v1/github/events"
-                    else ("gateway" if parsed.path.startswith("/v1/runner/") else "api")
+        source = (d.candidate / "tools/staging_fixture_transport.py").read_bytes()
+        self.drill.receipt["helper_source_sha256"] = sha(source)
+        for name, raw in (
+            ("fixture-cert.pem", cert.read_bytes()),
+            ("fixture-key.pem", key.read_bytes()),
+            ("staging_fixture_transport.py", source),
+        ):
+            # Exclusive file creation, private tmpfs and sanitized fixed pathname; no secrets in argv.
+            result = (
+                d.docker(
+                    "exec",
+                    "-i",
+                    self.container,
+                    "python",
+                    "-B",
+                    "-c",
+                    "import hashlib,os,sys; name=sys.argv[1]; assert name in "
+                    "('fixture-cert.pem','fixture-key.pem','staging_fixture_transport.py'); "
+                    "data=sys.stdin.buffer.read(1048577); assert len(data)<=1048576; "
+                    "fd=os.open('/tmp/'+name,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600); "
+                    "f=os.fdopen(fd,'wb'); f.write(data); f.close(); "
+                    "print(hashlib.sha256(open('/tmp/'+name,'rb').read()).hexdigest())",
+                    name,
+                    data=raw,
+                    timeout=15,
                 )
-                headers = [(a, b) for a, b in self.headers.items() if a.casefold() not in HOP]
-                # Preserve Host and Origin; explicitly identify the fixture TLS termination.
-                headers += [("X-Forwarded-Proto", "https")]
-                try:
-                    with httpx.Client(trust_env=False, follow_redirects=False, timeout=15) as local:
-                        # Stream raw bytes so Content-Encoding/headers remain internally consistent.
-                        with local.stream(
-                            self.command,
-                            f"http://127.0.0.1:{PORTS[upstream]}{self.path}",
-                            headers=headers,
-                            content=self.rfile.read(n),
-                        ) as result:
-                            body = b"".join(result.iter_raw())
-                            self.send_response(result.status_code)
-                            for k, v in result.headers.multi_items():
-                                if k.casefold() not in HOP:
-                                    self.send_header(k, v)
-                            self.send_header("Content-Length", str(len(body)))
-                            self.end_headers()
-                            self.wfile.write(body)
-                except (httpx.HTTPError, OSError):
-                    self.send_error(502)
+                .decode()
+                .strip()
+            )
+            d.record_check(result == sha(raw), f"helper exact {name} transfer")
+        d.docker(
+            "exec",
+            "-d",
+            self.container,
+            "python",
+            "-B",
+            "/tmp/staging_fixture_transport.py",  # noqa: S108
+            "serve",
+        )
+        # Detached proxy start is asynchronous; bounded local readiness retry only.
+        for _ in range(10):
+            try:
+                if self.get("/readyz").status_code == 200:
+                    break
+            except RuntimeError:
+                pass
+            time.sleep(1)
+        else:
+            raise RuntimeError("isolated fixture TLS proxy did not become ready")
+        d.record_check(True, "helper loopback TLS proxy ready")
 
-            do_GET = forward
-            do_POST = forward
-            do_PATCH = forward
-            do_DELETE = forward
+    def verify(self, phase):
+        d = self.drill
+        view = json.loads(d.docker("inspect", self.container))[0]
+        host = view["HostConfig"]
+        d.record_check(
+            view["Id"] == self.container and view["Image"] == d.image_ids["candidate"] and view["State"]["Running"],
+            f"{phase} exact running fixture client image and ID",
+        )
+        d.record_check(
+            set(view["NetworkSettings"]["Networks"]) == {f"{d.project}_edge"} and unpublished(view),
+            f"{phase} fixture client edge-only and no host ports",
+        )
+        d.record_check(
+            host["ReadonlyRootfs"]
+            and not host["Privileged"]
+            and not host["Binds"]
+            and set(host["CapDrop"] or []) == {"ALL"}
+            and not host["CapAdd"]
+            and any(x == "no-new-privileges:true" for x in host["SecurityOpt"])
+            and view["Config"]["User"] == "10001:10001"
+            and set(host["Tmpfs"] or {}) == {"/tmp"}  # noqa: S108
+            and all(m["Type"] == "tmpfs" and m["Destination"] == "/tmp" for m in view["Mounts"]),  # noqa: S108
+            f"{phase} fixture client read-only non-root tmpfs, no host mounts or privilege",
+        )
+        d.verify_routes(lambda *a: d.docker("exec", self.container, *a), f"{phase} fixture client")
+        mode = (
+            d.docker(
+                "exec",
+                self.container,
+                "python",
+                "-B",
+                "-c",
+                "import os,stat; from pathlib import Path; s=os.stat('/tmp'); "
+                "assert os.getuid()==s.st_uid==10001 and os.getgid()==s.st_gid==10001; "
+                "assert stat.S_IMODE(s.st_mode)==0o700; "
+                "rows=[r.split() for r in Path('/proc/mounts').read_text().splitlines()]; "
+                "assert any(len(r)>=4 and r[1]=='/tmp' and r[2]=='tmpfs' and "
+                "{'rw','nosuid','nodev','noexec'}<=set(r[3].split(',')) for r in rows); print('private-tmpfs')",
+            )
+            .decode()
+            .strip()
+        )
+        d.record_check(mode == "private-tmpfs", f"{phase} helper private tmpfs ownership/mode/mount flags")
+        # Bind each fixed DNS hostname to the exact current service container's internal edge address.
+        current = d.receipt["phase_container_ids"][-1]
+        d.record_check(current["phase"] == phase, f"{phase} fixture DNS identity phase")
+        expected = {}
+        for service in ("api", "ingress", "gateway"):
+            sv = json.loads(d.docker("inspect", current["containers"][service]))[0]
+            expected[service] = [sv["NetworkSettings"]["Networks"][f"{d.project}_edge"]["IPAddress"]]
+        resolved = json.loads(
+            d.docker(
+                "exec",
+                self.container,
+                "python",
+                "-B",
+                "-c",
+                "import socket,json; names=('api','ingress','gateway'); "
+                "print(json.dumps({n:sorted({r[4][0] for r in socket.getaddrinfo(n,None,socket.AF_INET)}) "
+                "for n in names}))",
+                timeout=15,
+            )
+        )
+        d.record_check(
+            resolved == expected and all(v[0] for v in expected.values()),
+            f"{phase} exact service DNS to observed internal edge addresses",
+        )
+        d.receipt.setdefault("helper_identity", []).append(
+            {"phase": phase, "id": self.container, "image_id": view["Image"]},
+        )
 
-        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", TLS_PORT), Handler)
-        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-        context.minimum_version = ssl.TLSVersion.TLSv1_2
-        context.load_cert_chain(self.cert, key)
-        self.server.socket = context.wrap_socket(self.server.socket, server_side=True)
-        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
-        self.thread.start()
+    def request(self, method, path, **kwargs):
+        headers = dict(kwargs.pop("headers", {}))
+        if self.session:
+            headers["Cookie"] = f"__Host-proofmerge={self.session}"
+        if "json" in kwargs:
+            body = canonical(kwargs.pop("json"))
+            headers["Content-Type"] = "application/json"
+        else:
+            body = kwargs.pop("content", b"")
+        if kwargs or not isinstance(body, bytes):
+            raise RuntimeError("unsupported fixture transport request")
+        payload = canonical(
+            {"method": method, "path": path, "headers": headers, "body": base64.b64encode(body).decode("ascii")}
+        )
+        wire_request(payload)  # Host-side validation also; helper enforces this independently.
+        result = self.drill.docker(
+            "exec",
+            "-i",
+            self.container,
+            "python",
+            "-B",
+            "/tmp/staging_fixture_transport.py",  # noqa: S108
+            "request",
+            data=payload,
+            timeout=40,
+        )
+        if len(result) > MAX_WIRE:
+            raise RuntimeError("oversize fixture transport response")
+        data = json.loads(result)
+        raw = base64.b64decode(data["body"], validate=True)
+        if len(raw) > MAX_BODY:
+            raise RuntimeError("oversize fixture transport body")
+        return httpx.Response(data["status"], headers=data["headers"], content=raw)
 
-    def close(self):
-        self.server.shutdown()
-        self.server.server_close()
-        self.thread.join(10)
+    def get(self, path, **kwargs):
+        return self.request("GET", path, **kwargs)
+
+    def post(self, path, **kwargs):
+        return self.request("POST", path, **kwargs)
 
 
 class Drill:
@@ -237,9 +358,12 @@ class Drill:
         self.baseline, self.candidate = scratch / "baseline", scratch / "candidate"
         archive(BASE, self.baseline)
         archive(target, self.candidate)
-        self.override = scratch / "isolated.json"
+        self.override = scratch / "isolated.yaml"
+        # Compose's explicit reset removes the original port mappings; the original file remains untouched.
         self.override.write_text(
-            json.dumps({"networks": {n: {"internal": True, "enable_ipv6": False} for n in ("edge", "data")}})
+            "services:\n  api:\n    ports: !reset []\n  ingress:\n    ports: !reset []\n"
+            "  gateway:\n    ports: !reset []\nnetworks:\n"
+            "  edge: {internal: true, enable_ipv6: false}\n  data: {internal: true, enable_ipv6: false}\n"
         )
         self.env_file = scratch / "fixture.env"
         self.env_file.touch(mode=0o600)
@@ -261,7 +385,6 @@ class Drill:
                 f"PROOFMERGE_{n}_DB_PASSWORD": secrets.token_urlsafe(24)
                 for n in ("ADMIN", "MIGRATE", "API", "GATEWAY", "WEBHOOK", "WORKER")
             },
-            **{f"PROOFMERGE_{n.upper()}_PORT": str(port) for n, port in PORTS.items()},
             "PROOFMERGE_GITHUB_APP_ID": "",
             "PROOFMERGE_GITHUB_CLIENT_ID": "",
             "PROOFMERGE_GITHUB_CLIENT_SECRET": "",
@@ -269,7 +392,6 @@ class Drill:
         }
         self.receipt["image_ids"] = self.image_ids
         self.receipt["checks"] = []
-        self.proxy = None
         self.client = None
         self.repo = self.foreign = self.org = self.token = self.session = self.csrf = ""
         self.preserved = []
@@ -370,15 +492,11 @@ class Drill:
             ),
             "both runtime Compose networks explicitly internal and IPv6 disabled",
         )
-        for service in ("ingress", "api", "gateway"):
+        for service in config["services"]:
             self.record_check(
-                len(config["services"][service]["ports"]) == 1
-                and [
-                    (p["host_ip"], str(p["published"]), int(p["target"]), p["protocol"])
-                    for p in config["services"][service]["ports"]
-                ]
-                == [("127.0.0.1", str(PORTS[service]), CONTAINER_PORTS[service], "tcp")],
-                f"{service} exact configured loopback binding",
+                not config["services"][service].get("ports")
+                and config["services"][service].get("network_mode") != "host",
+                f"{service} has no configured host ports or host network",
             )
 
     def provision_repo(self, org, installation, repository):
@@ -412,12 +530,10 @@ class Drill:
             self.sql("SELECT version_num FROM proofmerge.alembic_version") == SCHEMA, "baseline migration head"
         )
         self.start("baseline")
-        self.proxy = LocalProxy(self.scratch)
-        self.client = httpx.Client(
-            base_url=ORIGIN, verify=str(self.proxy.cert), trust_env=False, timeout=15, follow_redirects=False
-        )
+        self.client = FixtureClient(self)
+        self.client.open()
         self.record_check(self.client.get("/v1/session").status_code == 401, "anonymous denied over fixture TLS")
-        self.client.cookies.set("__Host-proofmerge", self.session)
+        self.client.session = self.session
         self.csrf = self.request("GET", "/v1/session", 200)["csrf_token"]
 
     def verify_persistence(self, phase, containers):
@@ -480,17 +596,7 @@ class Drill:
             self.record_check(view["Id"] == cid and view["State"]["Running"], f"{phase} {service} exact running ID")
             if service in SERVICES:
                 self.record_check(view["Image"] == self.image_ids[image_phase], f"{phase} {service} exact image")
-            expected_ports = (
-                {f"{CONTAINER_PORTS[service]}/tcp": [{"HostIp": "127.0.0.1", "HostPort": str(PORTS[service])}]}
-                if service in PORTS else {}
-            )
-            # Docker may include unbound EXPOSE fields; only actual nonempty bindings count.
-            actual_ports = {k: v for k, v in (view["NetworkSettings"]["Ports"] or {}).items() if v}
-            host_ports = {k: v for k, v in (view["HostConfig"]["PortBindings"] or {}).items() if v}
-            self.record_check(
-                actual_ports == host_ports == expected_ports and not view["HostConfig"]["PublishAllPorts"],
-                f"{phase} {service} exact actual port binding",
-            )
+            self.record_check(unpublished(view), f"{phase} {service} has no actual or configured host ports")
             expected_networks = {f"{self.project}_data"}
             if service != "db":
                 expected_networks.add(f"{self.project}_edge")
@@ -498,18 +604,9 @@ class Drill:
                 set(view["NetworkSettings"]["Networks"]) == expected_networks,
                 f"{phase} {service} exact isolated network set",
             )
-            if service == "db":
-                continue
-            route = self.compose(
-                "exec",
-                "-T",
-                service,
-                "python",
-                "-c",
-                "from pathlib import Path; rows=Path('/proc/net/route').read_text().splitlines()[1:]; "
-                "assert not any(row.split()[1]=='00000000' for row in rows); print('no-default-route')",
+            self.verify_routes(
+                lambda *a, service=service: self.compose("exec", "-T", service, *a), f"{phase} {service}"
             )
-            self.record_check(route.decode().strip() == "no-default-route", f"{phase} {service} has no default route")
         for net in ("data", "edge"):
             view = json.loads(self.docker("network", "inspect", f"{self.project}_{net}"))[0]
             self.record_check(
@@ -548,13 +645,19 @@ class Drill:
         )
         self.record_check(metrics.decode().strip() == "metrics-ok", f"{phase} worker metrics response")
 
+    def verify_routes(self, inside, label):
+        ipv4 = inside("cat", "/proc/net/route").decode()
+        ipv6 = inside("sh", "-c", "if test -r /proc/net/if_inet6; then cat /proc/net/if_inet6; fi").decode()
+        self.record_check(isolated_routes(ipv4, ipv6), f"{label} no default IPv4 route or non-loopback IPv6")
+
     def ready(self, phase):
-        # Gateway readiness uses a private loopback binding, not a public route.
-        with httpx.Client(trust_env=False, timeout=10) as host:
-            self.record_check(
-                host.get(f"http://127.0.0.1:{PORTS['gateway']}/readyz").json() == {"status": "ok"},
-                f"{phase} gateway JSON readiness",
-            )
+        # All API calls travel from the same helper's loopback TLS proxy to exact service DNS/ports.
+        if phase != "baseline":
+            self.client.verify(phase)
+        self.record_check(
+            self.request("GET", "/__fixture_gateway_readyz", 200) == {"status": "ok"},
+            f"{phase} gateway JSON readiness",
+        )
         self.record_check(self.request("GET", "/readyz", 200) == {"status": "ok"}, f"{phase} TLS API JSON readiness")
         page = self.client.get("/")
         self.record_check(
@@ -659,7 +762,8 @@ class Drill:
                     f"SELECT lease_expires_at > clock_timestamp() AND "
                     "started_at <= clock_timestamp() - interval '15 minutes' "
                     f"FROM proofmerge.runs WHERE id='{run}'::uuid"
-                ) == "t",
+                )
+                == "t",
                 "overdue submission immediately preceded by live lease and expired first-start deadline",
             )
         result = self.request(
@@ -809,9 +913,6 @@ class Drill:
             )
 
     def execute(self):
-        for port in (*PORTS.values(), TLS_PORT):
-            with socket.socket() as s:
-                s.bind(("127.0.0.1", port))
         began = time.monotonic()
         self.build()
         self.receipt["build_seconds"] = round(time.monotonic() - began, 3)
@@ -869,12 +970,12 @@ class Drill:
 
     def close(self):
         try:
-            try:
-                if self.client is not None:
-                    self.client.close()
-            finally:
-                if self.proxy is not None:
-                    self.proxy.close()
+            # Include partially created helper containers even if docker run/transfer/proxy startup failed.
+            label = f"label=proofmerge.rollback.helper={self.project}"
+            ids = self.docker("ps", "-aq", "--filter", label).decode().splitlines()
+            if ids:
+                self.docker("rm", "-f", *ids, timeout=60)
+            self.record_check(not self.docker("ps", "-aq", "--filter", label).strip(), "cleanup has no fixture helper")
         finally:
             self.compose("down", "--volumes", "--remove-orphans", timeout=120)
         for resource, cmd in (
@@ -906,7 +1007,7 @@ def main():
     check(len(data) <= 16 * 1024, "bounded evidence receipt")
     full_digest = sha(data)
     for offset in range(0, len(data), 750):
-        chunk = data[offset:offset + 750]
+        chunk = data[offset : offset + 750]
         record = {
             "offset": offset,
             "size": len(chunk),

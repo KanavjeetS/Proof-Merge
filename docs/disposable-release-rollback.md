@@ -1,6 +1,6 @@
 # Disposable release and rollback rehearsal
 
-**Status at integration: unexecuted CI experiment.** This is not a permanent staging environment, production rollout,
+**Status: the original CI experiment failed closed; the corrected helper-based rehearsal is unexecuted.** This is not a permanent staging environment, production rollout,
 real provider integration, external holdout, strict same-runtime benchmark or evidence of production readiness by itself.
 Existing controls stay advisory. The current public demo is a static snapshot, not the control-plane service.
 
@@ -20,8 +20,13 @@ rehearsal supports the unchanged migration head `0005_check_selection`, not arbi
 
 1. Build separate exact committed source archives into baseline and candidate local images; capture observed pinned
    PostgreSQL, Node and Python registry digests and local image IDs. Fixture runtime attaches only to internal
-   IPv4-only networks with exact loopback port mappings, no default IPv4 route and TLS via an explicitly trusted,
-   local self-signed certificate. Check actual API/gateway readiness, worker health/metrics and served UI CSP.
+   IPv4-only networks, with no configured or actual host port bindings, no default IPv4 route or non-loopback IPv6.
+   A trusted helper using the exact locally built candidate image is attached only to the internal edge bridge. It
+   runs the HTTP client and proxy in the same namespace, binding TLS exclusively to helper loopback with an explicitly
+   trusted local self-signed certificate. The proxy can reach only fixed API/ingress/gateway DNS names and ports via
+   an exact method/path allowlist. The host transfers fixed bounded request JSON via docker exec stdin, never fixture
+   credentials in argv or logs. The helper has a read-only root, non-root UID, dropped capabilities, no host mounts
+   or Docker socket, and a private tmpfs for the temporary certificate/key and reviewed transport source. Check actual API/gateway readiness, worker health/metrics and served UI CSP.
    The test uses generated fixture credentials, separate synthetic tenants, authenticated API, CSRF and access
    checks, and a synthetic signed webhook, not actual OAuth or GitHub traffic.
 2. Start baseline and complete a synthetic owned SQL regression through the actual gateway with a 1-to-21 reading.
@@ -36,8 +41,9 @@ rehearsal supports the unchanged migration head `0005_check_selection`, not arbi
    IDs, unchanged DB and volume identity/mounts, advisory reports and preserved artifact bytes and idempotency.
    A new baseline synthetic run must succeed; exactly five terminal check intents exist and none are delivered.
    The older code has known deadline defects; rollback of executable images here does **not** authorize enforcement.
-5. Nested cleanup finally blocks stop/remove the disposable project even on client or proxy shutdown errors, then
-   verify no labelled containers, volumes or networks remain. The job's runner is itself disposable on timeout.
+5. Cleanup first removes the project-labelled helper (including failed startup), then a finally block stops/removes
+   the disposable Compose project even on helper removal errors. Verify no labelled helper, containers, volumes or
+   networks remain. The job's runner is itself disposable on timeout.
 
 The host verifier installs binary-only wheels with requirement hashes; the existing application Dockerfile uses
 hash-checked Python requirements but is not binary-only, and the Dockerfile frontend tag is mutable. Build-time
@@ -53,8 +59,13 @@ base64; encoded JSON records are at most 1,400 characters. Sort by offset, rejec
 sizes and hashes, join bytes and compare total length and full digest to `ROLLBACK_DRILL_SHA256`. Independently match
 the receipt commit/tree and run/attempt IDs to the actual successful GitHub job, confirm every expected phase,
 container/volume identity, artifact check and cleanup result. The check sequence is explicit in the driver.
-If Docker internal networking does not permit the expected local fixture connections, fail closed; do not enable
-outbound runtime access to get the job green.
+The [first observed run](https://github.com/KanavjeetS/Proof-Merge/actions/runs/51977467371/job/160706020913)
+verified pinned images, the baseline migration head and actual baseline API image, then failed closed at
+`baseline api exact actual port binding`. Labelled cleanup checks passed. It did not execute any authenticated
+fixture, upgrade or rollback and emitted no success receipt. The corrected version uses Compose's explicit
+[`!reset` override](https://docs.docker.com/reference/compose-file/merge/#reset-value) of host port mappings,
+not changes to the committed production Compose file or relaxed internal-network guards. Require a new exact-head
+successful run; fail closed if edge-network DNS or service connectivity is unavailable.
 
 No public hostname, production credentials, real providers, persistent service or production alias is changed. The
 existing strict hosted fixture, separate restore and guest containment gates are not replaced. A truly independent
