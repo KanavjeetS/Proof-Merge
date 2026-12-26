@@ -1,6 +1,6 @@
 # Disposable release and rollback rehearsal
 
-**Status: the original CI experiment failed closed; the corrected helper-based rehearsal is unexecuted.** This is not a permanent staging environment, production rollout,
+**Status: the helper-based CI rehearsal completed its runtime and cleanup checks, but receipt serialization failed. The receipt correction is unexecuted.** This is not a permanent staging environment, production rollout,
 real provider integration, external holdout, strict same-runtime benchmark or evidence of production readiness by itself.
 Existing controls stay advisory. The current public demo is a static snapshot, not the control-plane service.
 
@@ -54,8 +54,11 @@ full supply-chain attestation. Runtime assertions do not establish arbitrary-cod
 
 Do not treat checked-in workflow configuration as execution. A passing exact head job must complete all checks and
 cleanup before printing canonical JSON bytes as `ROLLBACK_DRILL_RECEIPT_CHUNK` log records. Each contains offset,
-chunk and total byte length, base64 data, chunk SHA-256, and full SHA-256. Chunk payloads are at most 750 bytes before
-base64; encoded JSON records are at most 1,400 characters. Sort by offset, reject gaps or duplicates, verify chunk
+chunk and total byte length, base64 data, chunk SHA-256, and full SHA-256. The complete canonical receipt is bounded
+at 32 KiB, chunk payloads at 750 bytes before base64, and encoded JSON records at 1,400 ASCII characters. All chunks
+are validated before emission; the final success marker is emitted only after the complete digest and all chunks.
+[Pure synthetic round-trip tests](../tests/test_staging_receipt.py) exercise the representative 345-label result shape,
+exact 32 KiB boundary, larger receipt rejection, and serialization/output errors without premature success. Sort by offset, reject gaps or duplicates, verify chunk
 sizes and hashes, join bytes and compare total length and full digest to `ROLLBACK_DRILL_SHA256`. Independently match
 the receipt commit/tree and run/attempt IDs to the actual successful GitHub job, confirm every expected phase,
 container/volume identity, artifact check and cleanup result. The check sequence is explicit in the driver.
@@ -64,8 +67,18 @@ verified pinned images, the baseline migration head and actual baseline API imag
 `baseline api exact actual port binding`. Labelled cleanup checks passed. It did not execute any authenticated
 fixture, upgrade or rollback and emitted no success receipt. The corrected version uses Compose's explicit
 [`!reset` override](https://docs.docker.com/reference/compose-file/merge/#reset-value) of host port mappings,
-not changes to the committed production Compose file or relaxed internal-network guards. Require a new exact-head
-successful run; fail closed if edge-network DNS or service connectivity is unavailable.
+not changes to the committed production Compose file or relaxed internal-network guards.
+
+The [second observed run](https://github.com/KanavjeetS/Proof-Merge/actions/runs/51978708042/job/160709957669)
+logged 345 `ok` lines (13,864 bytes in the compact JSON log-label list alone). The real disposable runtime
+completed baseline, upgrade and rollback; exact persistence/isolation and TLS checks, three normal artifacts with
+authenticated canonical download comparison, live-lease overdue rejection, cancellation, five final outbox intents
+with zero deliveries, and all four cleanup checks passed. But the final serialized receipt exceeded the previous
+16 KiB bound, so the job **failed** at `bounded evidence receipt` and no reconstructable receipt or full digest was
+emitted. Logged runtime checks are useful partial observations, not a passing complete receipt-bound rehearsal.
+The new bounded serializer retains all labels without loss and raises the complete receipt limit to 32 KiB, without
+changing the runtime/security checks or individual chunk size. A new successful exact-head job and independently
+reconstructed receipt are still required.
 
 No public hostname, production credentials, real providers, persistent service or production alias is changed. The
 existing strict hosted fixture, separate restore and guest containment gates are not replaced. A truly independent

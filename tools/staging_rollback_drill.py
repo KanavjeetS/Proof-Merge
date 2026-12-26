@@ -21,6 +21,7 @@ from uuid import UUID, uuid4
 import httpx
 
 from tools.staging_fixture_transport import MAX_BODY, MAX_WIRE, ORIGIN, isolated_routes, unpublished, wire_request
+from tools.staging_receipt import emit_completed_receipt
 
 REPO = "KanavjeetS/Proof-Merge"
 BRANCH = "codex/enterprise-evidence-hardening"
@@ -1001,25 +1002,10 @@ def main():
             ok = True
         finally:
             drill.close()
-    check(ok, "all disposable upgrade and rollback steps passed")
+    if not ok:
+        raise RuntimeError("disposable upgrade and rollback execution incomplete")
     # No credentials, fixture raw payloads or tenant IDs in the bounded public receipt.
-    data = canonical(receipt)
-    check(len(data) <= 16 * 1024, "bounded evidence receipt")
-    full_digest = sha(data)
-    for offset in range(0, len(data), 750):
-        chunk = data[offset : offset + 750]
-        record = {
-            "offset": offset,
-            "size": len(chunk),
-            "total_size": len(data),
-            "chunk_sha256": sha(chunk),
-            "full_sha256": full_digest,
-            "base64": base64.b64encode(chunk).decode("ascii"),
-        }
-        encoded = canonical(record).decode("ascii")
-        check(len(encoded) <= 1400, "bounded receipt chunk")
-        print("ROLLBACK_DRILL_RECEIPT_CHUNK", encoded, flush=True)
-    print("ROLLBACK_DRILL_SHA256", full_digest, flush=True)
+    emit_completed_receipt(receipt)
 
 
 if __name__ == "__main__":
