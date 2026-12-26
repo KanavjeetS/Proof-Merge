@@ -11,6 +11,7 @@ except ModuleNotFoundError:
 
 from services.common.database import organization
 from services.common.evidence_store import FilesystemStore
+from services.worker.completion import fail_run
 from services.worker.leases import claim_lease
 from services.worker.maintenance import Maintenance
 from tests.support import DatabaseTestCase, requires_database
@@ -84,6 +85,31 @@ class MaintenanceTests(DatabaseTestCase):
         self.assertEqual((run["state"], run["verdict"], run["reason_code"], run["lease_owner"]),
                          ("failed", "inconclusive", "deadline_exceeded", None))
         self.assertEqual(run["infrastructure_attempts"], 0)
+        self.assertEqual(self.outbox(), ["check_finalized"])
+
+    def test_queued_retry_past_first_claim_deadline_is_not_claimable(self):
+        lease = self.claim()
+        with organization(self.worker, self.repo.org_id) as connection:
+            self.assertEqual(fail_run(connection, lease, "runner_error"), "requeued")
+        self.change("UPDATE proofmerge.runs SET started_at = now() - interval '16 minutes', "
+                    "available_at = now() - interval '1 second' WHERE id = :id", id=self.run_id)
+        self.assertIsNone(self.claim())
+        self.assertEqual(self.maintenance.enforce_deadline(), 1)
+        self.assertEqual(self.maintenance.enforce_deadline(), 0)
+        run = self.run_row()
+        self.assertEqual((run["state"], run["reason_code"], run["infrastructure_attempts"]),
+                         ("failed", "deadline_exceeded", 1))
+        self.assertEqual(self.outbox(), ["check_finalized"])
+
+    def test_deadline_sweep_honors_pending_cancellation_even_when_called_alone(self):
+        self.claim()
+        self.change("UPDATE proofmerge.runs SET started_at = now() - interval '16 minutes', "
+                    "cancel_requested_at = now() WHERE id = :id", id=self.run_id)
+        self.assertEqual(self.maintenance.enforce_deadline(), 1)
+        self.assertEqual(self.maintenance.enforce_deadline(), 0)
+        run = self.run_row()
+        self.assertEqual((run["state"], run["reason_code"], run["verdict"]),
+                         ("cancelled", "cancel_requested", None))
         self.assertEqual(self.outbox(), ["check_finalized"])
 
     def add_artifact(self, name, *, expires="1 day", deleted=False):

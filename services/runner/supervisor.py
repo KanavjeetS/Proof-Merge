@@ -47,6 +47,7 @@ class Plan:
     cases: tuple[Case, ...]
     interventions: tuple[Intervention, ...] = ()
     environment: dict[str, str] = field(default_factory=dict)
+    provenance: dict[str, str] = field(default_factory=dict)
 
 
 class _Arm:
@@ -114,6 +115,7 @@ class Supervisor:
             "observations": {name: arm.observations() for name, arm in arms.items()},
             "cases": {
                 case.key: {
+                    **({"provenance_sha256": plan.provenance[case.key]} if plan.provenance else {}),
                     "sources": self._sources(case), "input_size": case.input_size,
                     "base": arms["base"].attempts[case.key], "head": arms["head"].attempts[case.key],
                 }
@@ -126,6 +128,25 @@ class Supervisor:
                 **plan.environment, "isolation": self._driver.isolation, "resources": self._driver.resources,
             },
         }
+
+    def one_arm(self, plan: Plan, name: str, pair: int) -> dict:
+        """Measure one arm for a separate-job owned-fixture verification.
+
+        This is raw evidence only; no verdict is emitted until all six independent
+        job receipts have been checked and assembled by the caller.
+        """
+        if name not in ("base", "head") or type(pair) is not int or not 1 <= pair <= REQUIRED_PAIRS:
+            raise ContractError("Expected a named comparison arm and pair 1–3")
+        if not plan.cases or plan.interventions or self._timing["arms"]:
+            raise ContractError("One-arm verification requires a fresh supervisor and no intervention")
+        arm = _Arm(plan.cases)
+        arm.add(pair, self._measure(plan, plan.base if name == "base" else plan.head, {}, name))
+        return {"observations": arm.observations(),
+                "cases": {case.key: {"sources": self._sources(case), "input_size": case.input_size,
+                                     "provenance_sha256": plan.provenance[case.key],
+                                     "attempt": arm.attempts[case.key][0]} for case in plan.cases},
+                "limitations": [{"code": code, "detail": text} for code, text in sorted(self._limitations.items())],
+                "timing": self._timing}
 
     def _intervene(self, plan: Plan, intervention: Intervention) -> dict:
         """Run the head with one registered change, and with a no-op control, on fresh guests."""

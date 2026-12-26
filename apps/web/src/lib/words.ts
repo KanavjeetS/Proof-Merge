@@ -20,6 +20,8 @@ const REASONS: Record<string, string> = {
   access_revoked: 'Access to the repository was revoked',
   runner_error: 'The runner failed',
   runner_shutdown: 'The runner shut down during the run',
+  repository_requires_vm: 'Repository revisions require a VM. This runner has not been trusted for this repository.',
+  fork_requires_vm: 'A fork revision requires VM isolation. No candidate code was run.',
   unsupported_revision: 'This revision uses a stack ProofMerge does not support',
   app_unavailable: 'The application did not start',
   cancel_requested: 'Cancelled on request',

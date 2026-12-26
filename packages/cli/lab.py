@@ -5,10 +5,11 @@ import platform
 import sqlite3
 from pathlib import Path
 
-from evals.lab.workloads import CASES, LAB_VERSION, lab_descriptor, lab_evidence
+from evals.lab.workloads import CASES, LAB_VERSION, lab_descriptor, lab_evidence, lab_provenance
 from packages.core.canonical import SCHEMA, digest
 from packages.core.evidence import evaluate, parse_evidence
 from packages.core.policy import parse_policy, policy_digest
+from packages.core.replay import check_replay_identity
 from packages.core.workload import parse_descriptor
 
 MODE = "bundled-lab"
@@ -42,6 +43,7 @@ def compare_lab(policy: dict, case: str | None) -> dict:
     manifest = {
         "schema": SCHEMA,
         "mode": MODE,
+        "repository": "ProofMerge bundled lab (synthetic)",
         "base": "bundled-reference",
         "head": "bundled-regression",
         "cases": list(cases),
@@ -49,6 +51,7 @@ def compare_lab(policy: dict, case: str | None) -> dict:
         "policy_sha256": policy_digest(policy),
         "workload": descriptor,
         "runtime": runtime(),
+        "case_provenance": {name: lab_provenance(name) for name in cases},
     }
     evidence = lab_evidence(digest(manifest), case)
     report = evaluate(parse_evidence(evidence), policy, parse_descriptor(descriptor))
@@ -58,4 +61,6 @@ def compare_lab(policy: dict, case: str | None) -> dict:
 def replay_lab(original: dict, case: str, _: object = None) -> dict:
     if original["manifest"]["runtime"] != runtime():
         raise ValueError("The original lab sources or runtime are unavailable")
-    return compare_lab(original["policy"], case)
+    result = compare_lab(original["policy"], case)
+    check_replay_identity(original["manifest"], result["manifest"])
+    return result

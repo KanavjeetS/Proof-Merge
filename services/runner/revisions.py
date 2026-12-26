@@ -31,6 +31,27 @@ class PinnedRevisions:
     object_format: str
 
 
+def repository_identity(root: Path, base: Commit, object_format: str) -> str:
+    """Record a credential-free GitHub origin, or an immutable content ID for local/other repos.
+
+    This is metadata of a trusted checkout, not a proof of publisher identity. Never record raw
+    remote URLs, local directories, usernames, query strings, or arbitrary hosts.
+    """
+    root = root.resolve()
+    git = GitMetadata(root, metadata_dir(root))
+    if "origin" in git.read("remote", failure="Unable to read remotes"):
+        source = git.output("config", "--local", "--get", "remote.origin.url", failure="Unable to read origin")
+        match = re.fullmatch(
+            rb"(?:https://github\.com/|git@github\.com:|ssh://git@github\.com/)"
+            rb"([A-Za-z0-9-]{1,39})/([A-Za-z0-9_.-]{1,100})/?", source.strip(), re.IGNORECASE,
+        )
+        if match:
+            owner, repo = [part.decode("ascii").lower() for part in match.groups()]
+            if repo.removesuffix(".git") not in {"", ".", ".."}:
+                return f"github.com/{owner}/{repo.removesuffix('.git')}"
+    return f"git-content:{object_format}:{base.tree}"
+
+
 def _git_executable(root: Path) -> Path:
     executable_name = "git.exe" if os.name == "nt" else "git"
     for entry in os.get_exec_path():

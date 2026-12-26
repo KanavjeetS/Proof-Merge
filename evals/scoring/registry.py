@@ -6,10 +6,12 @@ policy for each benchmark version.
 """
 
 import json
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from pathlib import Path
 
 from packages.cli.artifacts import read_json
+from packages.core.admission import COMPATIBLE_LICENCES as COMPATIBLE_LICENCES
+from packages.core.admission import AdmissionSpec, parse_admission, parse_source_licence
 from packages.core.canonical import SCHEMA, digest, is_digest
 from packages.core.fields import ContractError, boolean, choice, integer, items, key, record, string, unique
 from packages.core.policy import UNITS
@@ -70,6 +72,8 @@ class Case:
     thresholds: dict[str, tuple[int, int]]
     split: str
     supported: bool
+    runtime_sha256: str | None = None
+    source_licence: dict[str, str] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -83,12 +87,17 @@ class Label:
 
 
 @dataclass(frozen=True, slots=True)
-class Benchmark:
+class RunnerRegistry:
     id: str
     version: int
     description: str
     policy_sha256: str
+    registry_sha256: str
     cases: dict[str, Case]
+
+
+@dataclass(frozen=True, slots=True)
+class Benchmark(RunnerRegistry):
     labels: dict[str, Label]
 
 
@@ -100,25 +109,56 @@ def load_benchmark(registry: Path, labels: Path, frozen: Path) -> Benchmark:
     return benchmark
 
 
-def parse_benchmark(registry_document: dict, labels_document: dict) -> Benchmark:
+def parse_runner_registry(registry_document: dict) -> RunnerRegistry:
+    """Validate the public inputs without touching scorer-only labels."""
     _reject_leaks(registry_document)
     head = record(
         registry_document, "registry", ("schema", "benchmark_id", "version", "description", "policy_sha256", "cases")
     )
-    answers = record(labels_document, "labels", ("schema", "benchmark_id", "version", "cases"))
-    for document in (head, answers):
-        if type(document["schema"]) is not int or document["schema"] != SCHEMA:
-            raise ContractError("Expected a version 1 benchmark")
-    if (head["benchmark_id"], head["version"]) != (answers["benchmark_id"], answers["version"]):
-        raise ContractError("Registry and labels name different benchmarks")
+    if type(head["schema"]) is not int or head["schema"] != SCHEMA:
+        raise ContractError("Expected a version 1 benchmark")
     if not is_digest(head["policy_sha256"]):
         raise ContractError("policy_sha256 must be a SHA-256 digest")
-
     cases = [_case(value) for value in items(head["cases"], "cases", 1000, 1)]
     unique((case.id for case in cases), "case ids")
+    return RunnerRegistry(
+        key(head["benchmark_id"], "benchmark_id"),
+        integer(head["version"], "version", 1_000_000, 1),
+        string(head["description"], "description", 512),
+        head["policy_sha256"],
+        digest(registry_document),
+        {case.id: case for case in cases},
+    )
+
+
+def load_runner_registry(registry: Path, frozen: Path) -> RunnerRegistry:
+    """Read frozen runner inputs only. The label digest is checked by the scorer separately."""
+    document = read_json(registry)
+    parsed = parse_runner_registry(document)
+    ledger = read_json(frozen)
+    try:
+        entry = ledger["benchmarks"][parsed.id][str(parsed.version)]
+    except (KeyError, TypeError):
+        raise ContractError("Runner registry has not been frozen") from None
+    record(entry, "frozen runner entry", ("registry_sha256", "labels_sha256", "policy_sha256"))
+    if not is_digest(entry["labels_sha256"]):
+        raise ContractError("Frozen entry lacks a labels digest")
+    check_frozen(parsed, {"registry_sha256": digest(document), "policy_sha256": parsed.policy_sha256,
+                          "labels_sha256": entry["labels_sha256"]}, ledger)
+    return parsed
+
+
+def parse_benchmark(registry_document: dict, labels_document: dict) -> Benchmark:
+    registry = parse_runner_registry(registry_document)
+    answers = record(labels_document, "labels", ("schema", "benchmark_id", "version", "cases"))
+    if type(answers["schema"]) is not int or answers["schema"] != SCHEMA:
+        raise ContractError("Expected a version 1 benchmark")
+    if (registry.id, registry.version) != (key(answers["benchmark_id"], "labels benchmark_id"),
+                                            integer(answers["version"], "labels version", 1_000_000, 1)):
+        raise ContractError("Registry and labels name different benchmarks")
     labels = [_label(value) for value in items(answers["cases"], "label cases", 1000, 1)]
     unique((name for name, _ in labels), "label case ids")
-    by_id = {case.id: case for case in cases}
+    by_id = registry.cases
     answers_by_id = dict(labels)
     if by_id.keys() != answers_by_id.keys():
         raise ContractError("Every case needs exactly one label")
@@ -131,14 +171,18 @@ def parse_benchmark(registry_document: dict, labels_document: dict) -> Benchmark
             raise ContractError(f"{name} expects a finding without requiring its telemetry")
     _reject_copied_fixes(registry_document, [label.reference_fix for _, label in labels if label.reference_fix])
     return Benchmark(
-        key(head["benchmark_id"], "benchmark_id"),
-        integer(head["version"], "version", 1_000_000, 1),
-        string(head["description"], "description", 512),
-        head["policy_sha256"],
-        by_id,
-        answers_by_id,
+        registry.id, registry.version, registry.description, registry.policy_sha256,
+        registry.registry_sha256, by_id, answers_by_id,
     )
 
+
+
+def admission_spec(registry: RunnerRegistry, case: Case) -> AdmissionSpec:
+    """Construct the runner/scorer commitment without including any hidden labels."""
+    return parse_admission({"benchmark_id": registry.id, "version": registry.version,
+                            "registry_sha256": registry.registry_sha256, "case_id": case.id,
+                            "case_sha256": digest(asdict(case)), "licence": case.licence,
+                            "source_licence": case.source_licence})
 
 def runner_view(registry_document: dict, labels_document: dict) -> dict:
     """Return what a runner may see, after proving the registry carries no labels."""
@@ -154,7 +198,7 @@ def freeze_entry(registry_document: dict, labels_document: dict) -> dict[str, st
     }
 
 
-def check_frozen(benchmark: Benchmark, entry: dict[str, str], ledger: dict) -> None:
+def check_frozen(benchmark: RunnerRegistry, entry: dict[str, str], ledger: dict) -> None:
     fields = record(ledger, "frozen ledger", ("schema", "benchmarks"))
     if type(fields["schema"]) is not int or fields["schema"] != SCHEMA:
         raise ContractError("Expected a version 1 frozen ledger")
@@ -189,7 +233,10 @@ def _reject_copied_fixes(registry_document: dict, fixes: list[str]) -> None:
 
 
 def _case(value: object) -> Case:
-    fields = record(value, "case", _CASE_FIELDS)
+    fields = record(value, "case", _CASE_FIELDS, ("runtime_sha256", "source_licence"))
+    if "runtime_sha256" in fields and not is_digest(fields["runtime_sha256"]):
+        raise ContractError("runtime_sha256 must be a SHA-256 digest")
+    licence = parse_source_licence(fields["source_licence"]) if "source_licence" in fields else None
     name = key(fields["id"], "case id")
     revisions = record(fields["revisions"], f"{name} revisions", ("base", "head"))
     if not is_digest(fields["fixture_sha256"]):
@@ -227,6 +274,8 @@ def _case(value: object) -> Case:
         thresholds=thresholds,
         split=choice(fields["split"], f"{name} split", SPLITS),
         supported=boolean(fields["supported"], f"{name} supported"),
+        runtime_sha256=fields.get("runtime_sha256"),
+        source_licence=licence,
     )
 
 

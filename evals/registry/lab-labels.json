@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "benchmark_id": "proofmerge-lab-dev",
-  "version": 1,
+  "version": 2,
   "cases": [
     {
       "id": "orders-1",

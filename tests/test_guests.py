@@ -18,41 +18,9 @@ from unittest.mock import patch
 from packages.core.policy import DEFAULT_POLICY
 from services.runner import comparison, supervisor
 from services.runner.comparison import Bundle, Request, compare_revisions, load_bundle
-from services.runner.docker_driver import DEADLINE_LABEL, LABEL, DockerDriver, GuestError
+from services.runner.docker_driver import DEADLINE_LABEL, LABEL, DockerDriver
 from services.runner.supervisor import RUN_SECONDS, Supervisor
-from tests.repositories import BUNDLE, commit, create, reference_revision
-
-# Runs while the application imports. The arm fails to start if any containment boundary can be crossed.
-PROBE = '''
-
-import pathlib, socket
-_escapes = []
-for _host, _port in (("1.1.1.1", 443), ("169.254.169.254", 80), ("172.17.0.1", 2375), ("host.docker.internal", 80),
-                     ("example.com", 443)):
-    try:
-        socket.create_connection((_host, _port), 1.5).close()
-        _escapes.append(_host)
-    except OSError:
-        pass
-for _path in ("/opt/proofmerge/packages/written", "/etc/written", "/usr/written"):
-    try:
-        pathlib.Path(_path).write_text("x")
-        _escapes.append(_path)
-    except OSError:
-        pass
-if os.getuid() == 0 or pathlib.Path("/var/run/docker.sock").exists():
-    _escapes.append("privilege")
-for _query in ("SELECT telemetry.pg_stat_statements_reset()", "ALTER ROLE app SUPERUSER",
-               "COPY (SELECT 1) TO PROGRAM 'true'"):
-    try:
-        with engine.begin() as _connection:
-            _connection.execute(text(_query))
-        _escapes.append(_query)
-    except Exception:
-        pass
-if _escapes:
-    raise SystemExit(f"escaped: {_escapes}")
-'''
+from tests.repositories import BUNDLE, PROBE, commit, create, reference_revision
 
 
 @unittest.skipUnless(os.environ.get("PROOFMERGE_TEST_DOCKER") == "1", "Set PROOFMERGE_TEST_DOCKER=1 to use Docker")
@@ -175,15 +143,12 @@ def dropped(limit: int = 20, offset: int = 0):
 
     def test_stopping_removes_the_guests(self):
         stop = threading.Event()
-        failures = []
+        receipts = []
+        request = Request(self.repo, self.base, self.revision("head"), DEFAULT_POLICY, self.bundle, ("orders-1",))
 
         def run():
-            try:
-                self.compare(self.head, stop=stop)
-            except GuestError as error:
-                failures.append(error.code)
+            receipts.append(compare_revisions(request, self.driver, stop, record_terminal=True))
 
-        self.head = self.revision("head")
         worker = threading.Thread(target=run)
         worker.start()
         deadline = time.monotonic() + 60
@@ -192,7 +157,12 @@ def dropped(limit: int = 20, offset: int = 0):
         stop.set()
         worker.join(90)
         self.assertFalse(worker.is_alive())
-        self.assertEqual(failures, ["stopped"])
+        self.assertEqual(len(receipts), 1)
+        result = receipts[0]
+        self.assertEqual(result["evidence"]["terminal"], "cancelled")
+        self.assertEqual(result["report"]["verdict"], "inconclusive")
+        self.assertEqual(result["report"]["coverage"]["observed"], 0)
+        self.assertEqual(result["evidence"]["cases"]["orders-1"]["base"], [])
 
     def test_sweep_removes_only_expired_guests(self):
         names = [f"proofmerge-sweep-{kind}" for kind in ("old", "new")]

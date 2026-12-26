@@ -55,6 +55,10 @@ The second command tests a suspected cause, and the third checks a fix against t
 > [!WARNING]
 > Docker containers share a kernel with your machine. Compare only revisions you would be willing to run yourself.
 
+The optional [static uv.lock intake checker](tools/uv_static/README.md) validates a deliberately narrow profile and
+wheel-byte metadata without running candidate code. It is **not** integrated with the runner or normal admission,
+does not replace runtime isolation, and has no external benchmark acceptance yet. The existing workload path is unchanged.
+
 | Exit code | Meaning |
 | --- | --- |
 | 0 | Pass |
@@ -74,8 +78,9 @@ dashboard. Checks are advisory until a repository owner turns on enforcement. Se
 
 ## Status
 
-This is a release candidate that has not run against live GitHub or in a hosted account. It has not been scored on an
-independent benchmark either, so keep checks advisory. The [delivery plan](plan.md) lists what is verified and what is open.
+This is a release candidate, not an independently validated, hosted control-plane deployment. It has not been scored on an
+independent benchmark, so keep checks advisory. The [delivery plan](plan.md) lists what is verified and what is open.
+The [disposable release/rollback rehearsal](docs/disposable-release-rollback.md) is a CI experiment, not a production rollout.
 
 ## More
 
