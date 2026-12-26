@@ -1,0 +1,156 @@
+"""Exercise the hosted receipt protocol using real Git inputs and a scripted guest, not hosted VMs."""
+
+import copy
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from packages.core.canonical import digest
+from packages.core.policy import MODEL_ATTEMPTS, SQL_READS
+from services.runner.docker_driver import DockerDriver, GuestError
+from tests.test_runner_supervisor import FakeDriver
+from tools.hosted_fixture_vm import (
+    ARMS,
+    BRANCH,
+    MAX_RECEIPT_BYTES,
+    REPOSITORY,
+    _ci_context,
+    _prepare,
+    assemble,
+    measure,
+)
+
+
+class FakeHostedGuest(FakeDriver):
+    isolation = DockerDriver.isolation
+    resources = DockerDriver.resources
+
+    def __init__(self):
+        def behaviour(source, _env):
+            head = 'CLASSIFY_ATTEMPTS = int(os.environ.get("APP_CLASSIFY_ATTEMPTS", "2"))' in source
+            return {"reads": lambda case: 21 if head and case.key == "orders-20" else 1,
+                    "calls": 2 if head else 1}
+        super().__init__(behaviour)
+
+    def image(self):
+        return "sha256:" + "1" * 64
+
+    def installed(self):
+        from services.runner.dependencies import parse_lock
+        from tests.repositories import reference_revision
+        return parse_lock(reference_revision("base")["requirements.lock"].decode())
+
+    def docker(self, *_args):
+        return "sha256:" + "2" * 64
+
+    def check(self):
+        return "28.3.0"
+
+    def survivors(self):
+        return ["test-guest"] if self.open else []
+
+
+class HostedFixtureTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        temporary = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(temporary.cleanup)
+        cls.context = {"repo": REPOSITORY, "commit": "a" * 40, "tree": "b" * 40, "run_id": "123", "attempt": "1",
+                       "runner": "github-hosted/ubuntu-24.04/x64", "image_version": "test", "kernel": "test",
+                       "python": "3.11.0", "boot_sha256": digest("aggregate-test-only")}
+        cls.envelopes = {}
+        for pair in (1, 2, 3):
+            for arm in ARMS:
+                context = {**cls.context, "boot_sha256": digest(["test-only", arm, pair])}
+                guest = FakeHostedGuest()
+                prepared = _prepare(Path(temporary.name) / f"{pair}-{arm}", guest)
+                cls.envelopes[arm, pair] = measure(prepared, guest, context, arm, pair)
+                assert guest.open == 0
+
+    def test_six_scripted_arms_recompute_owned_fixture_counts(self):
+        card = assemble(self.envelopes, self.context)
+        self.assertEqual(card["verdict"], "fail")
+        self.assertEqual(card["scope"], "synthetic-development-only")
+        self.assertEqual(len(card["arm_boots"]), 6)
+        self.assertEqual(len(card["arm_receipts"]), 6)
+        counts = {(row["case"], row["metric"]): (row["base"], row["head"]) for row in card["measurements"]}
+        self.assertEqual(counts[("orders-20", SQL_READS)], (1, 21))
+        self.assertEqual(counts[("orders-empty", SQL_READS)], (1, 1))
+        self.assertEqual(counts[("support-ticket", MODEL_ATTEMPTS)], (1, 2))
+        self.assertTrue(all(len(str(value)) < MAX_RECEIPT_BYTES for value in self.envelopes.values()))
+        self.assertNotIn("Synthetic ticket", str(self.envelopes))
+
+    def altered(self, change):
+        envelopes = copy.deepcopy(self.envelopes)
+        target = envelopes["head", 1]["receipt"]
+        change(target)
+        # Test inconsistent internals even if a sender recomputes the outer digest.
+        envelopes["head", 1]["sha256"] = digest(target)
+        return envelopes
+
+    def test_mixed_boots_images_or_workflow_attempts_fail_closed(self):
+        for change, expected in (
+            (lambda item: item["context"].update(boot_sha256=self.context["boot_sha256"]), "distinct Linux boots"),
+            (lambda item: item["context"].update(attempt="2"), "different workflow"),
+            (lambda item: item["context"].update(kernel="different"), "runtime versions"),
+            (lambda item: item["manifest"]["runner"].update(image="sha256:" + "f" * 64), "immutable image"),
+            (lambda item: item["manifest"].update(base="a" * 40), "immutable image"),
+            (lambda item: item.update(database_image_id="sha256:" + "f" * 64), "different PostgreSQL images"),
+            (lambda item: item.update(cleanup="survivors remain"), "cleanup evidence"),
+            (lambda item: item.update(pair=2), "wrong arm or pair"),
+        ):
+            with self.subTest(expected=expected), self.assertRaisesRegex(ValueError, expected):
+                assemble(self.altered(change), self.context)
+
+    def test_missing_duplicate_and_tampered_observations_never_pass(self):
+        missing = {**self.envelopes}
+        missing.pop(("head", 2))
+        with self.assertRaisesRegex(ValueError, "Exactly six"):
+            assemble(missing, self.context)
+        for change, expected in (
+            (lambda item: item["measurement"]["observations"].pop(), "incomplete"),
+            (lambda item: item["measurement"]["observations"].append(item["measurement"]["observations"][0]), "duplicated"),
+            (lambda item: item["measurement"]["observations"][0].update(samples=[None]), "integer"),
+            (lambda item: item["measurement"]["observations"][0].update(samples=[999]), "does not match"),
+            (lambda item: item["measurement"]["cases"]["orders-20"]["attempt"].update(oracle="missing"), "response oracle"),
+            (lambda item: item["measurement"]["cases"]["orders-20"].update(provenance_sha256="a" * 64), "provenance"),
+        ):
+            with self.subTest(expected=expected), self.assertRaisesRegex(ValueError, expected):
+                assemble(self.altered(change), self.context)
+        corrupt = copy.deepcopy(self.envelopes)
+        corrupt["head", 1]["sha256"] = "0" * 64
+        with self.assertRaisesRegex(ValueError, "receipt digest"):
+            assemble(corrupt, self.context)
+
+    def test_ci_command_rejects_nonhosted_or_nonowned_workflows(self):
+        with patch.dict("os.environ", {}, clear=True), self.assertRaisesRegex(ValueError, "restricted"):
+            _ci_context("a" * 40)
+        env = {"GITHUB_REPOSITORY": "external/fork", "GITHUB_HEAD_REF": BRANCH, "GITHUB_EVENT_NAME": "pull_request",
+               "RUNNER_ENVIRONMENT": "github-hosted", "RUNNER_OS": "Linux", "RUNNER_ARCH": "X64"}
+        with patch.dict("os.environ", env, clear=True), self.assertRaisesRegex(ValueError, "restricted"):
+            _ci_context("a" * 40)
+
+    def test_unknown_model_operation_cannot_enter_output(self):
+        envelopes = self.altered(lambda item: item["measurement"]["cases"]["support-ticket"]["attempt"]["model"][0]
+                                  .update(operation="unapproved-payload"))
+        with self.assertRaisesRegex(ValueError, "model operation is not allowlisted"):
+            assemble(envelopes, self.context)
+
+    def test_reproducible_image_uses_pinned_build_and_no_registry_upload(self):
+        driver = DockerDriver(reproducible=True)
+        calls = []
+
+        def fake_docker(*args, **kwargs):
+            calls.append(args)
+            if args[:2] == ("image", "inspect") and len(calls) == 1:
+                raise GuestError("missing", "not built")
+            return "sha256:" + "1" * 64
+
+        with patch.object(driver, "docker", side_effect=fake_docker), patch.object(driver, "check"), patch.object(driver, "_warm_database"):
+            self.assertEqual(driver.image(), "sha256:" + "1" * 64)
+        build = calls[1]
+        self.assertEqual(build[:2], ("buildx", "build"))
+        self.assertIn("SOURCE_DATE_EPOCH=0", build)
+        self.assertIn("type=docker,rewrite-timestamp=true", build)
+        self.assertNotIn("--push", build)

@@ -5,7 +5,7 @@ import threading
 from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import Literal
+from typing import Literal, Protocol
 
 from packages.core.admission import AdmissionSpec, make_receipt
 from packages.core.canonical import MAX_JSON_BYTES, SCHEMA, digest, parse_json_object
@@ -85,10 +85,18 @@ class Request:
     admission: AdmissionSpec | None = None
 
 
+class ImageMetadata(Protocol):
+    isolation: str
+    resources: str
+
+    def image(self) -> str: ...
+    def installed(self) -> dict[str, str]: ...
+
+
 class Prepared:
     """A comparison whose sources, dependencies and identity are all pinned."""
 
-    def __init__(self, request: Request, driver: DockerDriver) -> None:
+    def __init__(self, request: Request, driver: ImageMetadata) -> None:
         parse_policy(request.policy)
         self.request = request
         workload = request.bundle.workload
@@ -173,8 +181,8 @@ class Prepared:
             "limitations": [{"code": terminal, "detail": "Execution stopped before a complete comparison"}],
         }
 
-    def execute(self, driver: DockerDriver, comparison_digest: str, stop: threading.Event | None = None) -> dict:
-        plan = Plan(
+    def plan(self, comparison_digest: str) -> Plan:
+        return Plan(
             run=comparison_digest[:32],
             comparison_digest=comparison_digest,
             workload=self.request.bundle.workload,
@@ -189,7 +197,8 @@ class Prepared:
             },
             provenance={name: digest(value) for name, value in self.manifest["case_provenance"].items()},
         )
-        return Supervisor(driver, stop).run(plan)
+    def execute(self, driver: DockerDriver, comparison_digest: str, stop: threading.Event | None = None) -> dict:
+        return Supervisor(driver, stop).run(self.plan(comparison_digest))
 
 
 def compare_revisions(

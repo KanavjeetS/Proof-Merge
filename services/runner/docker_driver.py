@@ -137,8 +137,9 @@ class DockerDriver:
     isolation = "container"
     resources = "2 vCPU, 1 GiB application, 512 MiB database, 256 MiB verifier"
 
-    def __init__(self) -> None:
+    def __init__(self, *, reproducible: bool = False) -> None:
         self._image: str | None = None
+        self._reproducible = reproducible
 
     def docker(
         self, *arguments: str, timeout: float = COMMAND_TIMEOUT, secret_env: dict[str, str] | None = None
@@ -174,6 +175,8 @@ class DockerDriver:
             return self._image
         self.check()
         fingerprint = hashlib.sha256(BASE_IMAGE.encode())
+        if self._reproducible:
+            fingerprint.update(b"\0buildkit-reproducible-v1")
         for directory in _IMAGE_INPUTS:
             for path in sorted((ROOT / directory).rglob("*")):
                 if path.is_file() and path.suffix != ".pyc":
@@ -183,10 +186,20 @@ class DockerDriver:
         try:
             self._image = self.docker("image", "inspect", tag, "--format", "{{.Id}}")
         except GuestError:
-            self.docker(
-                "build", "-q", "-t", tag, "-f", str(ROOT / "services/runner/image/Dockerfile"),
-                "--build-arg", f"BASE={BASE_IMAGE}", str(ROOT), timeout=DOWNLOAD_TIMEOUT,
-            )
+            if self._reproducible:
+                # Separate CI jobs must independently reproduce the identical local image ID.
+                # If the builder cannot normalize timestamps, fail rather than relaxing identity.
+                self.docker(
+                    "buildx", "build", "-q", "-t", tag, "-f", str(ROOT / "services/runner/image/Dockerfile"),
+                    "--platform", "linux/amd64", "--provenance=false", "--sbom=false",
+                    "--build-arg", f"BASE={BASE_IMAGE}", "--build-arg", "SOURCE_DATE_EPOCH=0",
+                    "--output", "type=docker,rewrite-timestamp=true", str(ROOT), timeout=DOWNLOAD_TIMEOUT,
+                )
+            else:
+                self.docker(
+                    "build", "-q", "-t", tag, "-f", str(ROOT / "services/runner/image/Dockerfile"),
+                    "--build-arg", f"BASE={BASE_IMAGE}", str(ROOT), timeout=DOWNLOAD_TIMEOUT,
+                )
             self._image = self.docker("image", "inspect", tag, "--format", "{{.Id}}")
         self._warm_database()
         return self._image

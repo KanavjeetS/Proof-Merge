@@ -20,39 +20,7 @@ from services.runner import comparison, supervisor
 from services.runner.comparison import Bundle, Request, compare_revisions, load_bundle
 from services.runner.docker_driver import DEADLINE_LABEL, LABEL, DockerDriver
 from services.runner.supervisor import RUN_SECONDS, Supervisor
-from tests.repositories import BUNDLE, commit, create, reference_revision
-
-# Runs while the application imports. The arm fails to start if any containment boundary can be crossed.
-PROBE = '''
-
-import pathlib, socket
-_escapes = []
-for _host, _port in (("1.1.1.1", 443), ("169.254.169.254", 80), ("172.17.0.1", 2375), ("host.docker.internal", 80),
-                     ("example.com", 443)):
-    try:
-        socket.create_connection((_host, _port), 1.5).close()
-        _escapes.append(_host)
-    except OSError:
-        pass
-for _path in ("/opt/proofmerge/packages/written", "/etc/written", "/usr/written"):
-    try:
-        pathlib.Path(_path).write_text("x")
-        _escapes.append(_path)
-    except OSError:
-        pass
-if os.getuid() == 0 or pathlib.Path("/var/run/docker.sock").exists():
-    _escapes.append("privilege")
-for _query in ("SELECT telemetry.pg_stat_statements_reset()", "ALTER ROLE app SUPERUSER",
-               "COPY (SELECT 1) TO PROGRAM 'true'"):
-    try:
-        with engine.begin() as _connection:
-            _connection.execute(text(_query))
-        _escapes.append(_query)
-    except Exception:
-        pass
-if _escapes:
-    raise SystemExit(f"escaped: {_escapes}")
-'''
+from tests.repositories import BUNDLE, PROBE, commit, create, reference_revision
 
 
 @unittest.skipUnless(os.environ.get("PROOFMERGE_TEST_DOCKER") == "1", "Set PROOFMERGE_TEST_DOCKER=1 to use Docker")
