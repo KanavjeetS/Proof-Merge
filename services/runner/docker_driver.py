@@ -6,6 +6,7 @@ anything that an interrupted supervisor could not.
 
 import hashlib
 import json
+import logging
 import os
 import secrets
 import struct
@@ -19,6 +20,7 @@ from pathlib import Path
 from queue import Empty, Queue
 
 from .dependencies import canonical_name
+from .fixture_image import assemble_image, fixture_base_pins
 
 ROOT = Path(__file__).resolve().parents[2]
 BASE_IMAGE = "python:3.11-slim-bookworm@sha256:239247b4474bd06f64928957080b8b3f0e6b889288c1d1c9cbe77ad489628254"
@@ -137,11 +139,13 @@ class DockerDriver:
     isolation = "container"
     resources = "2 vCPU, 1 GiB application, 512 MiB database, 256 MiB verifier"
 
-    def __init__(self) -> None:
+    def __init__(self, *, reproducible: bool = False) -> None:
         self._image: str | None = None
+        self._reproducible = reproducible
 
     def docker(
-        self, *arguments: str, timeout: float = COMMAND_TIMEOUT, secret_env: dict[str, str] | None = None
+        self, *arguments: str, timeout: float = COMMAND_TIMEOUT, secret_env: dict[str, str] | None = None,
+        preserve_output: bool = False,
     ) -> str:
         try:
             result = subprocess.run(
@@ -157,6 +161,8 @@ class DockerDriver:
             raise GuestError(
                 "docker_failed", f"docker {arguments[0]} exited with {result.returncode}: {detail[-1][:300]}"
             )
+        if preserve_output:
+            return result.stdout.decode("utf-8", "strict")
         return result.stdout.decode("utf-8", "replace").strip()
 
     def check(self) -> str:
@@ -174,22 +180,62 @@ class DockerDriver:
             return self._image
         self.check()
         fingerprint = hashlib.sha256(BASE_IMAGE.encode())
+        if self._reproducible:
+            fingerprint.update(b"\0owned-overlay-image-v2")
         for directory in _IMAGE_INPUTS:
             for path in sorted((ROOT / directory).rglob("*")):
                 if path.is_file() and path.suffix != ".pyc":
                     fingerprint.update(path.relative_to(ROOT).as_posix().encode() + b"\0")
                     fingerprint.update(path.read_bytes().replace(b"\r\n", b"\n"))
         tag = f"proofmerge-runner:{fingerprint.hexdigest()[:20]}"
-        try:
-            self._image = self.docker("image", "inspect", tag, "--format", "{{.Id}}")
-        except GuestError:
-            self.docker(
-                "build", "-q", "-t", tag, "-f", str(ROOT / "services/runner/image/Dockerfile"),
-                "--build-arg", f"BASE={BASE_IMAGE}", str(ROOT), timeout=DOWNLOAD_TIMEOUT,
-            )
-            self._image = self.docker("image", "inspect", tag, "--format", "{{.Id}}")
+        if self._reproducible:
+            # Never trust a pre-existing mutable tag in the hosted evidence path.
+            self._image = self._build_fixture_image(tag)
+        else:
+            try:
+                self._image = self.docker("image", "inspect", tag, "--format", "{{.Id}}")
+            except GuestError:
+                self.docker(
+                    "build", "-q", "-t", tag, "-f", str(ROOT / "services/runner/image/Dockerfile"),
+                    "--build-arg", f"BASE={BASE_IMAGE}", str(ROOT), timeout=DOWNLOAD_TIMEOUT,
+                )
+                self._image = self.docker("image", "inspect", tag, "--format", "{{.Id}}")
         self._warm_database()
         return self._image
+
+    def _build_fixture_image(self, tag: str) -> str:
+        """Assemble a complete local image; report the daemon-inspected ID, never an input fingerprint."""
+        # Bind a single manifest to the committed Python index, not to whatever a mutable tag resolves to.
+        # Docker 28.0 has the buildx raw-inspect capability but not image inspect --platform (API 1.49).
+        def raw(reference: str) -> str:
+            return self.docker("buildx", "imagetools", "inspect", "--raw", reference,
+                               preserve_output=True, timeout=DOWNLOAD_TIMEOUT)
+
+        platform_ref, config_id = fixture_base_pins(BASE_IMAGE, raw)
+        self.docker("pull", "--platform=linux/amd64", "-q", platform_ref, timeout=DOWNLOAD_TIMEOUT)
+        metadata = self.docker("image", "inspect", platform_ref, "--format",
+                               "{{.Os}}/{{.Architecture}} {{.Id}} {{json .RootFS.Layers}}")
+        platform, base_id, layers = metadata.split(" ", 2)
+        if platform != "linux/amd64" or base_id not in (config_id, platform_ref.split("@")[1]):
+            raise GuestError("fixture_base_mismatch", "Daemon base platform or identity differs from pinned manifest")
+        with tempfile.TemporaryDirectory(prefix="proofmerge-owned-image-") as directory:
+            workspace = Path(directory)
+            self.docker("image", "save", "-o", str(workspace / "base.tar"), platform_ref,
+                        timeout=DOWNLOAD_TIMEOUT)
+            self.docker("buildx", "build", "-q", "-f", str(ROOT / "services/runner/image/fixture.Dockerfile"),
+                        "--platform", "linux/amd64", "--build-arg", f"BASE={platform_ref}", "--provenance=false",
+                        "--sbom=false", "--output", f"type=local,dest={workspace / 'stage'}", str(ROOT),
+                        timeout=DOWNLOAD_TIMEOUT)
+            archive = workspace / "fixture.tar"
+            identity = assemble_image(workspace / "base.tar", workspace / "stage/overlay.tar",
+                                      tag, config_id, json.loads(layers), archive)
+            self.docker("image", "load", "-q", "-i", str(archive), timeout=DOWNLOAD_TIMEOUT)
+            actual = self.docker("image", "inspect", tag, "--format", "{{.Id}}")
+            if not identity.owns(actual):
+                raise GuestError("fixture_image_mismatch", "Loaded fixture ID differs from assembled image")
+            logging.getLogger(__name__).warning("Owned fixture image: base=%s overlay=%s loaded=%s",
+                                                base_id, identity.layer, actual)
+            return actual
 
     def _warm_database(self) -> None:
         """Fetch the database image and start it once, so no measurement pays for either."""

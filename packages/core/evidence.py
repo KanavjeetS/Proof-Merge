@@ -42,6 +42,7 @@ class Evidence:
     cases: dict[str, dict]
     interventions: tuple[dict, ...]
     limitations: tuple[dict, ...]
+    terminal: str | None = None
 
 
 def parse_evidence(document: object) -> Evidence:
@@ -50,7 +51,7 @@ def parse_evidence(document: object) -> Evidence:
         document,
         "evidence",
         ("schema", "comparison_digest", "observations", "cases", "environment"),
-        ("interventions", "timing", "limitations"),
+        ("interventions", "timing", "limitations", "terminal"),
     )
     if type(fields["schema"]) is not int or fields["schema"] != SCHEMA:
         raise ContractError("Expected version 1 evidence")
@@ -82,6 +83,16 @@ def parse_evidence(document: object) -> Evidence:
         if not isinstance(entry["code"], str) or not _REASON.fullmatch(entry["code"]):
             raise ContractError("A limitation code must be a lowercase identifier")
         string(entry["detail"], "limitation detail")
+    terminal = None
+    if "terminal" in fields:
+        terminal = choice(fields["terminal"], "terminal", ("cancelled", "failed_run"))
+        if (
+            tuple(value["code"] for value in limitations) != (terminal,)
+            or interventions
+            or any(case[side] for case in cases.values() for side in ("base", "head"))
+            or any(o.samples for arm in observed.values() for o in arm)
+        ):
+            raise ContractError("A terminal receipt may report only its interruption and no completed measurements")
     return Evidence(
         fields["comparison_digest"],
         observed["base"],
@@ -89,6 +100,7 @@ def parse_evidence(document: object) -> Evidence:
         cases,
         tuple(interventions),
         tuple(limitations),
+        terminal,
     )
 
 
@@ -139,7 +151,9 @@ def _count(metric: str, attempt: dict) -> int:
 
 
 def _case(name: str, value: object) -> None:
-    fields = record(value, f"case {name}", ("sources", "base", "head"), ("input_size",))
+    fields = record(value, f"case {name}", ("sources", "base", "head"), ("input_size", "provenance_sha256"))
+    if "provenance_sha256" in fields and not is_digest(fields["provenance_sha256"]):
+        raise ContractError(f"case {name} has an invalid provenance digest")
     sources = fields["sources"]
     if not isinstance(sources, dict) or not sources.keys() <= UNITS.keys():
         raise ContractError(f"case {name} has unknown sources")

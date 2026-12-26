@@ -1,0 +1,5 @@
+**
+!packages/adapters/**
+!packages/core/**
+!services/runner/image/**
+**/__pycache__

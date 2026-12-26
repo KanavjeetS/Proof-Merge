@@ -7,6 +7,9 @@ from uuid import UUID
 from sqlalchemy import Integer, Uuid, bindparam, text
 from sqlalchemy.engine import Connection
 
+# One run gets a single execution budget from its first successful claim.
+RUN_DEADLINE_SECONDS = 15 * 60
+
 
 @dataclass(frozen=True, slots=True)
 class Lease:
@@ -49,6 +52,7 @@ _CLAIM = text("""
         LEFT JOIN live ON live.repo_id = r.repo_id
         WHERE r.org_id = :org_id AND r.state = 'queued' AND r.cancel_requested_at IS NULL
           AND r.available_at <= statement_timestamp()
+          AND (r.started_at IS NULL OR r.started_at > statement_timestamp() - make_interval(secs => :deadline))
           AND repo.revoked_at IS NULL AND install.revoked_at IS NULL
           AND COALESCE(live.leases, 0) < 2
           AND COALESCE((SELECT sum(leases) FROM live), 0) < 10
@@ -58,8 +62,9 @@ _CLAIM = text("""
     )
     UPDATE proofmerge.runs AS r
     SET state = 'leased', lease_owner = :owner_id, lease_generation = r.lease_generation + 1,
-        lease_capability_digest = :capability_digest, started_at = clock_timestamp(),
-        lease_expires_at = clock_timestamp() + interval '90 seconds'
+        lease_capability_digest = :capability_digest, started_at = COALESCE(r.started_at, statement_timestamp()),
+        lease_expires_at = LEAST(statement_timestamp() + interval '90 seconds',
+                                 COALESCE(r.started_at, statement_timestamp()) + make_interval(secs => :deadline))
     FROM candidate
     WHERE (r.org_id, r.repo_id, r.id) = (candidate.org_id, candidate.repo_id, candidate.id)
 """ + _RETURNING).bindparams(bindparam("org_id", type_=Uuid), bindparam("owner_id", type_=Uuid))
@@ -82,7 +87,8 @@ _LOCK_OWNED = text(f"""
 
 _RENEW = text(f"""
     UPDATE proofmerge.runs AS r
-    SET lease_expires_at = statement_timestamp() + interval '90 seconds'
+    SET lease_expires_at = LEAST(statement_timestamp() + interval '90 seconds',
+                                 COALESCE(r.started_at, r.created_at) + make_interval(secs => :deadline))
     FROM proofmerge.repositories AS repo
     JOIN proofmerge.installations AS install
       ON (install.org_id, install.id) = (repo.org_id, repo.installation_id)
@@ -91,6 +97,7 @@ _RENEW = text(f"""
       AND repo.revoked_at IS NULL AND install.revoked_at IS NULL
       AND r.cancel_requested_at IS NULL
       AND r.lease_expires_at > statement_timestamp()
+      AND COALESCE(r.started_at, r.created_at) > statement_timestamp() - make_interval(secs => :deadline)
     {_RETURNING}
 """).bindparams(*_LEASE_BINDINGS)
 
@@ -126,7 +133,8 @@ def claim_lease(
     """
     lock_organization(connection, org_id)
     row = connection.execute(
-        _CLAIM, {"org_id": org_id, "owner_id": worker_id, "capability_digest": capability_digest}
+        _CLAIM, {"org_id": org_id, "owner_id": worker_id, "capability_digest": capability_digest,
+                 "deadline": RUN_DEADLINE_SECONDS}
     ).mappings().one_or_none()
     return Lease(**row) if row is not None else None
 
@@ -144,7 +152,7 @@ def heartbeat_lease(connection: Connection, lease: Lease) -> Lease | None:
     # Take the row lock before testing the deadline so a lock wait cannot revive an expired lease.
     if connection.execute(_LOCK_OWNED, binding).scalar_one_or_none() is None:
         return None
-    row = connection.execute(_RENEW, binding).mappings().one_or_none()
+    row = connection.execute(_RENEW, {**binding, "deadline": RUN_DEADLINE_SECONDS}).mappings().one_or_none()
     return Lease(**row) if row is not None else None
 
 

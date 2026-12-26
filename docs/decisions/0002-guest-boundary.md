@@ -28,3 +28,14 @@ Containers share a kernel with their host. The hardening (no capabilities, no ne
 CPU and process limits, no egress) suits revisions the operator already trusts enough to run, such as their own
 branches. It does not meet the architecture's bar for unknown code. The driver therefore reports its isolation level,
 and the hosted runner refuses pull requests from forks unless the driver reports `vm`.
+
+## Hosted trust default
+
+Enrolling a repository is not permission to execute all of its branches on a shared kernel.
+By default the outbound runner refuses repository revisions on a non-VM driver
+(`repository_requires_vm`), before fetching or preparing source. Operators of a dedicated,
+disposable machine may set `trust_container_revisions: true` **for a specific repository**
+only when every reachable revision they run is trusted. Both base and head must still be
+reachable from approved branch refs. Fork PRs can never use this opt-in. Revoke it and
+restart the runner to return to the deny-by-default setting. The trusted bundled lab does
+not require this exception. A verified VM-backed driver is not shipped.

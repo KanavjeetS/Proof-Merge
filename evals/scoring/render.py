@@ -10,7 +10,7 @@ def render_markdown(card: dict) -> str:
         "",
         f"- Split: {card['split']}",
         f"- Policy digest: `{benchmark['policy_sha256']}`",
-        f"- Stored runs: {card['runs']} (repeats never add samples)",
+        f"- Benchmark runs: {card['runs']} (repeats never add samples)",
         f"- Cases: {cases['registered']} registered, {cases['scored']} scored ({cases['faults']} faults, "
         f"{cases['clean_controls']} clean controls), {cases['failure_mode']} failure-mode, "
         f"{cases['unsupported']} unsupported",
@@ -43,6 +43,7 @@ def render_markdown(card: dict) -> str:
         f"- Findings never replayed: {card['unreplayed_claims']}",
         f"- Failure-mode cases: {_named(card['failure_modes'])}",
         f"- Unsupported cases, outside every ratio above: {_named(card['unsupported'])}",
+        f"- Patch and patch-descendant runs excluded: {len(card.get('excluded_patch_runs', []))}",
         f"- Results for cases not in the registry: {', '.join(card['unlisted_results']) or 'none'}",
         f"- Unmeasured strata: {', '.join(card['unmeasured_strata']) or 'none'}",
         "",

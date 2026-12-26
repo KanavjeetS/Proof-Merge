@@ -42,6 +42,7 @@ SWEEP_SECONDS = 60.0
 class Repository:
     path: Path
     fetch: bool
+    trust_container_revisions: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -64,10 +65,11 @@ def load_settings(path: Path) -> Settings:
         raise ContractError("gateway_url must use HTTPS outside a local network")
     repositories = {}
     for entry in items(fields["repositories"], "repositories", 500):
-        repository = record(entry, "repository", ("full_name", "path"), ("fetch",))
+        repository = record(entry, "repository", ("full_name", "path"), ("fetch", "trust_container_revisions"))
         repositories[string(repository["full_name"], "full_name")] = Repository(
             (path.parent / string(repository["path"], "path", 1024)).resolve(),
             boolean(repository.get("fetch", False), "fetch"),
+            boolean(repository.get("trust_container_revisions", False), "trust_container_revisions"),
         )
     workloads = tuple(
         (path.parent / string(item, "workload", 1024)).resolve()
@@ -166,8 +168,14 @@ class Runner:
                 return "lease_lost" if failures >= 4 else None
             failures = 0
             if status == 409:
-                return str(response.json().get("code", "lease_lost"))
-            return "lease_lost" if status == 401 else None
+                try:
+                    detail = response.json()
+                except ValueError:
+                    return "lease_lost"
+                if isinstance(detail, dict) and detail.get("code") == "cancel_requested":
+                    return "cancel_requested"
+            # Only the documented successful renewal authorizes continued work.
+            return None if status == 200 else "lease_lost"
 
         heartbeat = Heartbeat(renew, lease["heartbeat_seconds"])
         heartbeat.start()
@@ -233,11 +241,15 @@ class Runner:
 
     def _compare(self, lease: dict[str, Any], bundle: Bundle, repository: Repository, stop: threading.Event) -> dict:
         manifest = lease["manifest"]
-        if repository.fetch:
-            _git(repository.path, "fetch", "--quiet", "--prune", "origin", failure="fetch_failed")
-        if self._driver.isolation != "vm":
+        container = self._driver.isolation != "vm"
+        if container:
             if manifest["fork"]:
                 raise Unsupported("fork_requires_vm")
+            if not repository.trust_container_revisions:
+                raise Unsupported("repository_requires_vm")
+        if repository.fetch:
+            _git(repository.path, "fetch", "--quiet", "--prune", "origin", failure="fetch_failed")
+        if container:
             for side in ("base", "head"):
                 require_branch_commit(repository.path, manifest[side])
         request = Request(repository.path, manifest["base"], manifest["head"], lease["policy"], bundle, mode="explicit")

@@ -2,6 +2,7 @@
 
 import os
 import subprocess
+from collections.abc import Mapping
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -22,7 +23,7 @@ def git(repo: Path, *arguments: str) -> str:
     return result.stdout.strip()
 
 
-def commit(repo: Path, files: dict[str, str | bytes], message: str = "revision") -> str:
+def commit(repo: Path, files: Mapping[str, str | bytes], message: str = "revision") -> str:
     for name, content in files.items():
         path = repo / name
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -51,3 +52,36 @@ def reference_repository(repo: Path) -> dict[str, str]:
     """Commit the base, regressed and fixed revisions in order and return their IDs."""
     create(repo)
     return {name: commit(repo, reference_revision(name), name) for name in ("base", "head", "fixed")}
+
+
+# Runs while the application imports. The arm fails to start if any containment boundary can be crossed.
+PROBE = '''
+
+import pathlib, socket
+_escapes = []
+for _host, _port in (("1.1.1.1", 443), ("169.254.169.254", 80), ("172.17.0.1", 2375), ("host.docker.internal", 80),
+                     ("example.com", 443)):
+    try:
+        socket.create_connection((_host, _port), 1.5).close()
+        _escapes.append(_host)
+    except OSError:
+        pass
+for _path in ("/opt/proofmerge/packages/written", "/etc/written", "/usr/written"):
+    try:
+        pathlib.Path(_path).write_text("x")
+        _escapes.append(_path)
+    except OSError:
+        pass
+if os.getuid() == 0 or pathlib.Path("/var/run/docker.sock").exists():
+    _escapes.append("privilege")
+for _query in ("SELECT telemetry.pg_stat_statements_reset()", "ALTER ROLE app SUPERUSER",
+               "COPY (SELECT 1) TO PROGRAM 'true'"):
+    try:
+        with engine.begin() as _connection:
+            _connection.execute(text(_query))
+        _escapes.append(_query)
+    except Exception:
+        pass
+if _escapes:
+    raise SystemExit(f"escaped: {_escapes}")
+'''

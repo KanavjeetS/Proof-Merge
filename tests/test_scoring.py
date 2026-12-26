@@ -5,11 +5,13 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from uuid import uuid4
 
 from evals.scoring import lab
 from evals.scoring.__main__ import main
-from evals.scoring.registry import Claim, freeze_entry, parse_benchmark, runner_view
-from evals.scoring.score import CaseRun, exit_code, score
+from evals.scoring.registry import FAILURE_STRATA, Claim, freeze_entry, parse_benchmark, runner_view
+from evals.scoring.score import CaseRun, case_runs, exit_code, score
+from packages.cli.artifacts import load_run, save_run
 from packages.core.canonical import digest
 from packages.core.policy import DEFAULT_POLICY, MODEL_ATTEMPTS, ORACLE_FAILURES, SQL_READS
 
@@ -25,8 +27,10 @@ def documents(*specs):
         fault = stratum not in ("clean_control", "missing_data", "cancelled", "failed_run")
         verdict = "fail" if fault else "pass" if stratum == "clean_control" else "inconclusive"
         cases.append({
-            "id": name, "repository": "synthetic", "licence": "internal", "revisions": {"base": "a", "head": "b"},
-            "seed": 1, "fixture_sha256": "0" * 64, "environment": {"database": "sqlite"}, "oracle": "http 1",
+            "id": name, "repository": "synthetic", "licence": "MIT",
+            "revisions": {"base": digest([name, "base"]), "head": digest([name, "head"])},
+            "source_licence": {"path": "LICENSE", "base_sha256": "0" * 64, "head_sha256": "0" * 64},
+            "seed": 1, "runtime_sha256": "0" * 64, "fixture_sha256": "0" * 64, "environment": {"database": "sqlite"}, "oracle": "http 1",
             "required_telemetry": [SQL_READS], "thresholds": {SQL_READS: {"maximum": 3, "minimum_increase": 2}},
             "split": "holdout", "supported": True, **overrides.get("case", {}),
         })
@@ -50,11 +54,11 @@ def benchmark(*specs):
 
 
 def flagged(name, *components, claims=(MORE_SQL,)):
-    return CaseRun(name, "fail", frozenset(claims), components or ("SELECT items",))
+    return CaseRun(name, "fail", frozenset(claims), components or ("SELECT items",), replay_verified=True)
 
 
-def clean(name, verdict="pass"):
-    return CaseRun(name, verdict, frozenset(), ())
+def clean(name, verdict="pass", mode=None):
+    return CaseRun(name, verdict, frozenset(), (), mode)
 
 
 def counts(card, name):
@@ -138,7 +142,7 @@ class ScoringTests(unittest.TestCase):
             ("slow", "latency", {"case": {"supported": False}}),
             ("gap", "missing_data"), ("stopped", "cancelled"), ("broken", "failed_run"),
         )
-        card = score(frozen, "holdout", [[flagged("slow"), clean("gap", "inconclusive"), clean("stopped"),
+        card = score(frozen, "holdout", [[flagged("slow"), clean("gap", "inconclusive", "missing_data"), clean("stopped"),
                                           flagged("extra")]])
         self.assertEqual(card["unsupported"], {"slow": "latency"})
         self.assertEqual(card["failure_modes"], {"broken": "no_result", "gap": "handled", "stopped": "false_pass"})
@@ -150,9 +154,11 @@ class ScoringTests(unittest.TestCase):
 
     def test_enforcement_and_exit_codes(self):
         specs = [(f"ok-{index}", "clean_control") for index in range(100)]
+        specs.extend((s, s) for s in FAILURE_STRATA)
         specs.append(("hit", "query_growth"))
         frozen = benchmark(*specs)
-        run = [flagged("hit"), *(clean(f"ok-{index}") for index in range(100))]
+        run = [flagged("hit"), *(clean(s, "inconclusive", s) for s in FAILURE_STRATA),
+               *(clean(f"ok-{index}") for index in range(100))]
         card = score(frozen, "holdout", [run, run])
         self.assertEqual(card["gates"]["enforcement"]["status"], "met")
         self.assertEqual(exit_code(card), 0)
@@ -165,6 +171,30 @@ class ScoringTests(unittest.TestCase):
         self.assertEqual(card["gates"]["false_positive_rate"]["status"], "met")
         self.assertEqual(card["gates"]["enforcement"]["status"], "not_met")
 
+    def test_missing_failure_modes_block_even_with_100_clean_families(self):
+        specs = [(f"ok-{i}", "clean_control") for i in range(100)]
+        specs.extend((s, s) for s in FAILURE_STRATA)
+        frozen = benchmark(*specs)
+        run = [clean(f"ok-{i}") for i in range(100)]
+        for verdict in (None, "fail", "pass"):
+            with self.subTest(verdict=verdict):
+                failures = [clean(s, "inconclusive", s) for s in FAILURE_STRATA if s != "cancelled"]
+                if verdict is not None:
+                    failures.append(clean("cancelled", verdict))
+                card = score(frozen, "holdout", [[*run, *failures]])
+                self.assertEqual(card["gates"]["enforcement"]["status"], "not_met")
+        dev = benchmark(*[(f"ok-{i}", "clean_control", {"case": {"split": "development"}}) for i in range(100)])
+        self.assertIn("enforcement requires a frozen holdout, not development data",
+                      score(dev, "development", [run])["enforcement"]["blockers"])
+
+    def test_enforcement_cannot_be_green_when_metrics_are_undefined(self):
+        specs = [(f"ok-{i}", "clean_control") for i in range(100)]
+        frozen = benchmark(*specs, *((s, s) for s in FAILURE_STRATA))
+        run = [clean(f"ok-{i}") for i in range(100)] + [clean(s, "inconclusive", s) for s in FAILURE_STRATA]
+        card = score(frozen, "holdout", [run, run])
+        self.assertEqual(card["gates"]["enforcement"]["status"], "undefined")
+        self.assertIn("recall gate is undefined", card["enforcement"]["blockers"])
+
     def test_derivative_controls_are_not_independent(self):
         family = {"label": {"bug_family": "shared"}}
         frozen = benchmark(
@@ -175,6 +205,28 @@ class ScoringTests(unittest.TestCase):
         card = score(frozen, "holdout", [[flagged("hit"), clean("small"), clean("one"), clean("two")]])
         self.assertEqual(card["cases"]["clean_controls"], 3)
         self.assertEqual(card["enforcement"]["independent_controls"], 1)
+
+
+    def test_renamed_reversed_pairs_never_inflate_holdout_controls(self):
+        one = {"base": "A", "head": "B"}
+        reversed_pair = {"base": "B", "head": "A"}
+        fault = {"base": "C", "head": "D"}
+        frozen = benchmark(
+            ("a", "clean_control", {"case": {"revisions": one}}),
+            ("b", "clean_control", {"case": {"revisions": reversed_pair}}),
+            ("c", "clean_control", {"case": {"revisions": fault}}),
+            ("defect", "query_growth", {"case": {"revisions": fault}}),
+        )
+        card = score(frozen, "holdout", [[clean("a"), flagged("b"), clean("c"), flagged("defect")]])
+        self.assertEqual(card["enforcement"]["independent_controls"], 1)
+        self.assertEqual(card["enforcement"]["false_positive_controls"], 1)
+
+    def test_holdout_source_licence_is_required_for_enforcement(self):
+        registry, labels = documents(("ok", "clean_control"))
+        registry["cases"][0].pop("source_licence")
+        card = score(parse_benchmark(registry, labels), "holdout", [[clean("ok")]])
+        self.assertIn("supported holdout cases require frozen compatible source licence evidence",
+                      card["enforcement"]["blockers"])
 
 
 class RegistryTests(unittest.TestCase):
@@ -228,6 +280,7 @@ class CliTests(unittest.TestCase):
         cls.results = cls.root / "results"
         first = lab.run_once(cls.results, None)
         lab.run_once(cls.results, first)
+        cls.artifact = load_run(cls.results, first)
         cls.registry = json.loads((lab.REGISTRY / "lab-registry.json").read_text())
         cls.labels = json.loads((lab.REGISTRY / "lab-labels.json").read_text())
 
@@ -258,6 +311,39 @@ class CliTests(unittest.TestCase):
         )
         self.assertIn("retry_amplification", card["unmeasured_strata"])
 
+    def test_unlinked_repeats_do_not_establish_reproducibility(self):
+        results = self.root / uuid4().hex
+        lab.run_once(results, None)
+        lab.run_once(results, None)
+        code, out, _ = self.invoke(results=results, extra=("--format", "json"))
+        self.assertEqual(code, 1)
+        card = json.loads(out)
+        self.assertEqual(card["gates"]["reproducibility"]["status"], "undefined")
+        self.assertEqual(card["unreplayed_claims"], 5)
+
+    def test_replay_requires_stored_acyclic_matching_parent(self):
+        for failure in ("missing", "cycle", "drift"):
+            with self.subTest(failure=failure):
+                results = self.root / uuid4().hex
+                original = copy.deepcopy(self.artifact)
+                original["id"] = str(uuid4())
+                child = copy.deepcopy(original)
+                child.update(id=str(uuid4()), parent_id=original["id"], parent_kind="replay")
+                if failure == "missing":
+                    pass
+                elif failure == "cycle":
+                    original["parent_id"] = child["id"]
+                    original["parent_kind"] = "replay"
+                    save_run(results, original)
+                else:
+                    save_run(results, original)
+                    child["manifest"]["runtime"]["source_sha256"] = "f" * 64
+                    child["comparison_sha256"] = child["evidence"]["comparison_digest"] = digest(child["manifest"])
+                save_run(results, child)
+                code, _, err = self.invoke(results=results)
+                self.assertEqual(code, 3)
+                self.assertIn({"missing": "no stored parent", "cycle": "cycle", "drift": "different pinned"}[failure], err)
+
     def test_frozen_inputs(self):
         ledger = json.loads((lab.REGISTRY / "frozen.json").read_text())
         changed = {**self.registry, "policy_sha256": "1" * 64}
@@ -285,6 +371,50 @@ class CliTests(unittest.TestCase):
         with self.assertRaises(SystemExit) as raised, contextlib.redirect_stderr(io.StringIO()):
             main(["--registry", "x"])
         self.assertEqual(raised.exception.code, 3)
+
+    def test_tampering_is_rejected_even_when_local_digests_are_recalculated(self):
+        frozen = lab.lab_benchmark()
+        for field, value in (("seed", 1), ("seed", False), ("fixture_sha256", "1" * 64),
+                             ("environment", {"runner": "other"}), ("oracle", "other")):
+            with self.subTest(field=field, value=value):
+                art = copy.deepcopy(self.artifact)
+                item = art["manifest"]["case_provenance"]["orders-1"]
+                item[field] = value
+                art["evidence"]["cases"]["orders-1"]["provenance_sha256"] = digest(item)
+                art["evidence"]["comparison_digest"] = art["comparison_sha256"] = digest(art["manifest"])
+                with self.assertRaisesRegex(ValueError, "frozen record"):
+                    case_runs(art, frozen)
+
+    def test_inconsistent_identity_missing_provenance_and_unfrozen_telemetry_fail_closed(self):
+        frozen = lab.lab_benchmark()
+        for change, expected in (
+            (lambda a: a.update(comparison_sha256="0" * 64), "manifest"),
+            (lambda a: a["evidence"]["environment"].update(system="different"), "environment"),
+            (lambda a: a["evidence"]["cases"]["orders-1"].pop("provenance_sha256"), "provenance"),
+            (lambda a: a["manifest"].pop("case_provenance"), "Legacy artifact"),
+            (lambda a: a["evidence"]["cases"]["orders-1"]["sources"][ORACLE_FAILURES].update(source="other"), "oracle"),
+            (lambda a: a["manifest"].update(pairs=1), "three pairs"),
+            (lambda a: a["manifest"].update(repository="unrelated"), "repository identity"),
+            (lambda a: a["manifest"]["workload"]["cases"][0].update(metrics=[ORACLE_FAILURES]), "telemetry"),
+        ):
+            with self.subTest(expected=expected):
+                art = copy.deepcopy(self.artifact)
+                change(art)
+                if expected != "manifest":
+                    art["evidence"]["comparison_digest"] = art["comparison_sha256"] = digest(art["manifest"])
+                with self.assertRaisesRegex(ValueError, expected):
+                    case_runs(art, frozen)
+
+    def test_global_measurement_limitations_never_turn_into_clean_controls(self):
+        art = copy.deepcopy(self.artifact)
+        art["evidence"]["limitations"] = [{"code": "deadline_exceeded", "detail": "Comparison timed out"}]
+        results = {r.case: r.verdict for r in case_runs(art, lab.lab_benchmark())}
+        self.assertEqual(results["orders-1"], "inconclusive")
+        self.assertEqual(results["orders-20"], "fail")
+
+    def test_each_lab_fixture_has_a_distinct_recipe(self):
+        records = self.artifact["manifest"]["case_provenance"]
+        self.assertEqual(len({record["fixture_sha256"] for record in records.values()}), len(records))
 
     def test_runs_against_other_revisions_are_invalid(self):
         registry = copy.deepcopy(self.registry)

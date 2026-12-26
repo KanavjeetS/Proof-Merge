@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "benchmark_id": "proofmerge-lab-dev",
-  "version": 1,
+  "version": 2,
   "description": "Synthetic development cases from the bundled lab. Not a holdout and not external validation.",
   "policy_sha256": "fdbaa139cd97cce49802a573bf3e66f5e810320059435556ca0c7928c3e93fbd",
   "cases": [
@@ -14,7 +14,7 @@
         "head": "bundled-regression"
       },
       "seed": 0,
-      "fixture_sha256": "b9aaa08273c0f9f16901a90ac01983199b25a03bb1b8688e3de60fcc00b03b09",
+      "fixture_sha256": "753040ad0245df4992edde02128e146b1268ff4f7468bed672128c76b4295c14",
       "environment": {
         "runner": "bundled-lab",
         "lab_version": "2",
@@ -47,7 +47,7 @@
         "head": "bundled-regression"
       },
       "seed": 0,
-      "fixture_sha256": "b9aaa08273c0f9f16901a90ac01983199b25a03bb1b8688e3de60fcc00b03b09",
+      "fixture_sha256": "8f2d2a45bac26e54de2873f53196911d4ea372eebdea64d9fc38acfc9b56646e",
       "environment": {
         "runner": "bundled-lab",
         "lab_version": "2",
@@ -80,7 +80,7 @@
         "head": "bundled-regression"
       },
       "seed": 0,
-      "fixture_sha256": "b9aaa08273c0f9f16901a90ac01983199b25a03bb1b8688e3de60fcc00b03b09",
+      "fixture_sha256": "7adc565e79febcf40a33460d9e90652ee3f254a61eb2378715bc6f4269f4894e",
       "environment": {
         "runner": "bundled-lab",
         "lab_version": "2",
@@ -113,7 +113,7 @@
         "head": "bundled-regression"
       },
       "seed": 0,
-      "fixture_sha256": "b9aaa08273c0f9f16901a90ac01983199b25a03bb1b8688e3de60fcc00b03b09",
+      "fixture_sha256": "a4032f4a6bea2e4d94bb4bea65ee02e4329408749005075c7d5606b709007d59",
       "environment": {
         "runner": "bundled-lab",
         "lab_version": "2",
@@ -146,7 +146,7 @@
         "head": "bundled-regression"
       },
       "seed": 0,
-      "fixture_sha256": "b9aaa08273c0f9f16901a90ac01983199b25a03bb1b8688e3de60fcc00b03b09",
+      "fixture_sha256": "fd3ea81eb7a7fd0a6917352647bc2c34a4db7f8fd5f5944e593301ec8d5abde0",
       "environment": {
         "runner": "bundled-lab",
         "lab_version": "2",
@@ -179,7 +179,7 @@
         "head": "bundled-regression"
       },
       "seed": 0,
-      "fixture_sha256": "b9aaa08273c0f9f16901a90ac01983199b25a03bb1b8688e3de60fcc00b03b09",
+      "fixture_sha256": "45e7deffe4a86e086cd525ec037229f6db8ebc59ae3086707a2c28621ab4cb7f",
       "environment": {
         "runner": "bundled-lab",
         "lab_version": "2",
@@ -212,7 +212,7 @@
         "head": "bundled-regression"
       },
       "seed": 0,
-      "fixture_sha256": "ed3a5ee8bac711931f38ac77381e26ebe3477125a22a4716fab75c9b67ec00ee",
+      "fixture_sha256": "f5ba0d4988b6cd0b8a9ac2fc4fc407781be87cbf2d06baf5893a6af2edfb1bbe",
       "environment": {
         "runner": "bundled-lab",
         "lab_version": "2",
@@ -245,7 +245,7 @@
         "head": "bundled-regression"
       },
       "seed": 0,
-      "fixture_sha256": "ed3a5ee8bac711931f38ac77381e26ebe3477125a22a4716fab75c9b67ec00ee",
+      "fixture_sha256": "3449f10f6432d37aea302c2340a5e4621814701d3b4efdb52cddf289a1db90f1",
       "environment": {
         "runner": "bundled-lab",
         "lab_version": "2",
@@ -278,7 +278,7 @@
         "head": "bundled-regression"
       },
       "seed": 0,
-      "fixture_sha256": "ed3a5ee8bac711931f38ac77381e26ebe3477125a22a4716fab75c9b67ec00ee",
+      "fixture_sha256": "cb0c5113e77169046b42a7d4e533273ad64af1dd64c2a45dab4ca3b24c1f3c93",
       "environment": {
         "runner": "bundled-lab",
         "lab_version": "2",
@@ -311,7 +311,7 @@
         "head": "bundled-regression"
       },
       "seed": 0,
-      "fixture_sha256": "ed3a5ee8bac711931f38ac77381e26ebe3477125a22a4716fab75c9b67ec00ee",
+      "fixture_sha256": "6e15c4f66ee808626092a88946535cf894d88a5ce58484bfd0c37076617c1f8e",
       "environment": {
         "runner": "bundled-lab",
         "lab_version": "2",

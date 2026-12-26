@@ -1,10 +1,13 @@
 """Run reproducible fresh HTTP fixture pairs and collect contract evidence."""
 
+import hashlib
 import platform
 import sqlite3
+from dataclasses import asdict
+from pathlib import Path
 
 from packages.adapters import model, sql
-from packages.core.canonical import SCHEMA
+from packages.core.canonical import SCHEMA, digest
 from packages.core.compare import Observation
 from packages.core.policy import MODEL_ATTEMPTS, ORACLE_FAILURES, SQL_READS
 
@@ -34,6 +37,33 @@ CASES = (*_ORDERS, *_SUPPORT)
 
 def lab_metrics(case: str) -> tuple[str, str]:
     return (ORACLE_FAILURES, SQL_READS if case in _ORDERS else MODEL_ATTEMPTS)
+
+
+def lab_provenance(case: str) -> dict:
+    """Fingerprint the actual deterministic scenario, not just a shared Python source file."""
+    if case in _ORDERS:
+        recipe: dict = asdict(_ORDERS[case])
+        module = "orders.py"
+    else:
+        script = _SUPPORT[case]
+        recipe = {
+            "name": script.name, "base": script.base, "head": script.head, "status": script.expected_status,
+            "replies": [[*key, asdict(reply)] for key, reply in sorted(script.fixture.items())],
+        }
+        module = "support.py"
+    root = Path(__file__).resolve().parent
+    sources = {
+        name: hashlib.sha256((root / name).read_bytes().replace(b"\r\n", b"\n")).hexdigest()
+        for name in ("workloads.py", module)
+    }
+    return {
+        "fixture_sha256": digest({"case": case, "recipe": recipe, "sources": sources}),
+        "seed": 0,  # fixed scripted inputs; no RNG participates
+        "environment": {
+            "runner": LAB_KEY, "lab_version": LAB_VERSION, "database": "sqlite" if case in _ORDERS else "none",
+        },
+        "oracle": "lab.http version 1",
+    }
 
 
 def lab_descriptor(cases: tuple[str, ...] = CASES) -> dict:
@@ -84,6 +114,7 @@ def run_lab_with_evidence(
                 Observation(name, ORACLE_FAILURES, tuple(failures[arm])),
             ]
         evidence[name] = {
+            "provenance_sha256": digest(lab_provenance(name)),
             "sources": {ORACLE_FAILURES: _ORACLE_SOURCE, metric: sql.SOURCE if order_case else model.SOURCE},
             "input_size": order_case.input_size if order_case else None,
             **attempts,
