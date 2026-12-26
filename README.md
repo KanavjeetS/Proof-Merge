@@ -55,6 +55,10 @@ The second command tests a suspected cause, and the third checks a fix against t
 > [!WARNING]
 > Docker containers share a kernel with your machine. Compare only revisions you would be willing to run yourself.
 
+The optional [static uv.lock intake checker](tools/uv_static/README.md) validates a deliberately narrow profile and
+wheel-byte metadata without running candidate code. It is **not** integrated with the runner or normal admission,
+does not replace runtime isolation, and has no external benchmark acceptance yet. The existing workload path is unchanged.
+
 | Exit code | Meaning |
 | --- | --- |
 | 0 | Pass |

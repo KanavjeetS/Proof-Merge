@@ -64,6 +64,15 @@ jobs:
       - run: python -m pip install '.[control,dev]'
       - run: ruff check .
       - run: mypy
+      - name: Optional static uv.lock tool (synthetic fixtures only)
+        shell: bash
+        run: |
+          python -m venv "$RUNNER_TEMP/uv-static-verifier"
+          verifier="$RUNNER_TEMP/uv-static-verifier/bin/python"
+          "$verifier" -m pip --isolated install --index-url https://pypi.org/simple \
+            --require-hashes --no-deps --only-binary=:all: --disable-pip-version-check \
+            -r tools/uv_static/requirements-static-tool.txt
+          "$verifier" -B -m unittest discover -s tools/uv_static -v
       - name: The committed API description matches the code
         run: |
           python -m services.api.openapi
