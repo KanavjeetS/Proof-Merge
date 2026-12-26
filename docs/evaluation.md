@@ -32,7 +32,17 @@ After that, any change to the policy, a case or a label needs a new version. Add
 
 Run each case so that the workload case key equals the registry case ID, using the frozen policy and revisions, with three fresh matched pairs. Keep the stored run directories together (`<results>/<run-id>/report.json`). Replay each confirmed finding at least once, or reproducibility stays undefined.
 
-The scorer checks the policy, revisions, thresholds and evidence digests. It does not check the fixture digest, seed or environment against a run, because stored runs do not record them per case. Verify those when you run. The lab command checks its own fixture digests.
+The scorer recomputes the verdict from observations. It checks the outer comparison ID, evidence-to-manifest binding, policy, selected cases, telemetry set, base/head revisions, split, thresholds, fixture recipe digest, deterministic-input seed, oracle and benchmark environment. Each case in the evidence also carries its manifest provenance digest. The lab checks the recorded interpreter/SQLite/OS against the manifest; the revision path uses the pinned runner image, database image, database setting, isolation and resource profile. This is consistency checking, **not** a signature, measured-boot attestation, or proof that an untrusted writer executed a run.
+
+For the bundled fixtures the recipe digest covers the scenario's parameters (including scripted model replies) and normalized lab source bytes. For revision runs it covers the selected case's parsed recipe plus the identity of the approved workload bundle, which already covers fixture bytes. Neither form publishes raw prompts or customer records. Seed 0 identifies fixed verifier inputs; it does not promise deterministic application internals. Missing observations must be recorded explicitly as missing samples, not silently dropped.
+
+Freeze `repository` as the normalized `github.com/owner/name` observed from the trusted local origin, or `git-content:<object-format>:<base-tree-id>` for other or offline origins. The latter pins content, not ownership; retain source/licence records separately. Credential-bearing origins are never exported. Before opening a holdout, independently pin each supported case's `runtime_sha256` to the canonical digest of the approved `runtime` (bundled) or `runner` (revision) document. Missing pins block enforcement, incompatible pins reject scoring. The portable development lab deliberately does not pin one OS/interpreter for all users.
+
+Markdown export includes the per-case replay input hashes, fixed seed and oracle without exposing raw fixture payloads. JSON export retains the full structured context.
+
+A revision CLI run interrupted **after preparation** now saves a terminal receipt: exit 4 for cancellation, 3 for a guest/infrastructure error. Compare/export/score keep the planned case identity but record **zero observations**; no raw exception text is persisted. A preflight failure cannot establish measurement provenance and produces no receipt. To qualify as a cancellation or failed-run exercise use a separately registered, single-case run with its corresponding terminal outcome. Ordinary missing-data abstentions and interrupted multi-case batches are not interchangeable with these exercises. The rollout headline combines sample-size, failure-case and all metric gates; undefined precision/recall is never a green light.
+
+**Migration:** the bundled registry is now version 2; the v1 digest ledger entry is preserved. Original evidence remains exportable/readable as historical data. Strict scoring deliberately rejects artifacts without the new per-case provenance (CLI exit 3). Rerun against the reviewed v2 registry. Never backfill a guessed seed or digest to make an old run pass.
 
 ## Score it
 
@@ -59,7 +69,7 @@ The ledger defaults to `frozen.json` beside the registry. `--split` is required 
 - **coverage**: supported fault and clean cases that reached a verdict.
 - **top3_cause**: all labelled faults whose component is among the first three divergent operations. A match is exact text.
 - **reproducibility**: replayed findings present in every run of their case.
-- **Enforcement** needs 100 independent clean controls (distinct bug families with no fault), no unresolved required control, a false-positive Wilson upper bound below 5%, and no failure-mode case that passed. Zero false positives needs at least 73 controls to get under 5%, so the 100 minimum is the stricter rule.
+- **Enforcement** needs 100 independent clean controls (distinct bug families with no fault), no unresolved required control, a false-positive Wilson upper bound below 5%, and a frozen holdout split with supported missing-data, cancelled and failed-run cases. Every registered failure-mode case must actually execute and abstain. A missing result or false alarm blocks enforcement too. Zero false positives needs at least 73 controls to get under 5%, so the 100 minimum is the stricter rule.
 - Unsupported cases are listed and left out of every ratio. Unmeasured strata are listed; a stratum with no cases has no evidence at all.
 
 ## Latency

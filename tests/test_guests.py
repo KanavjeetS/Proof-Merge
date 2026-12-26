@@ -18,7 +18,7 @@ from unittest.mock import patch
 from packages.core.policy import DEFAULT_POLICY
 from services.runner import comparison, supervisor
 from services.runner.comparison import Bundle, Request, compare_revisions, load_bundle
-from services.runner.docker_driver import DEADLINE_LABEL, LABEL, DockerDriver, GuestError
+from services.runner.docker_driver import DEADLINE_LABEL, LABEL, DockerDriver
 from services.runner.supervisor import RUN_SECONDS, Supervisor
 from tests.repositories import BUNDLE, commit, create, reference_revision
 
@@ -175,15 +175,12 @@ def dropped(limit: int = 20, offset: int = 0):
 
     def test_stopping_removes_the_guests(self):
         stop = threading.Event()
-        failures = []
+        receipts = []
+        request = Request(self.repo, self.base, self.revision("head"), DEFAULT_POLICY, self.bundle, ("orders-1",))
 
         def run():
-            try:
-                self.compare(self.head, stop=stop)
-            except GuestError as error:
-                failures.append(error.code)
+            receipts.append(compare_revisions(request, self.driver, stop, record_terminal=True))
 
-        self.head = self.revision("head")
         worker = threading.Thread(target=run)
         worker.start()
         deadline = time.monotonic() + 60
@@ -192,7 +189,12 @@ def dropped(limit: int = 20, offset: int = 0):
         stop.set()
         worker.join(90)
         self.assertFalse(worker.is_alive())
-        self.assertEqual(failures, ["stopped"])
+        self.assertEqual(len(receipts), 1)
+        result = receipts[0]
+        self.assertEqual(result["evidence"]["terminal"], "cancelled")
+        self.assertEqual(result["report"]["verdict"], "inconclusive")
+        self.assertEqual(result["report"]["coverage"]["observed"], 0)
+        self.assertEqual(result["evidence"]["cases"]["orders-1"]["base"], [])
 
     def test_sweep_removes_only_expired_guests(self):
         names = [f"proofmerge-sweep-{kind}" for kind in ("old", "new")]

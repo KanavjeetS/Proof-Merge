@@ -42,7 +42,8 @@ jobs:
           result=0
           proofmerge replay "$run" --case orders-20 || result=$?
           test "$result" -eq 1
-      - name: Score the synthetic benchmark
+      - name: Score the installed synthetic benchmark outside the checkout
+        working-directory: ${{ runner.temp }}
         shell: bash
         run: |
           # The lab has too few independent controls to pass the release gate, so exit 1 is the expected result.

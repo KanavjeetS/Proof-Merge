@@ -4,6 +4,7 @@ import tempfile
 import threading
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 from uuid import uuid4
 
 try:
@@ -133,11 +134,20 @@ class RunnerTests(unittest.TestCase):
         git(repo, "reset", "-q", "--hard", ids["base"])
         workload = {"key": "reference-api", "version": 1, "digest": load_bundle(BUNDLE).digest}
         gateway = Gateway(workload, base=ids["base"], head=ids["head"])
-        repositories = {"acme/api": Repository(repo, False)}
+        repositories = {"acme/api": Repository(repo, False, trust_container_revisions=True)}
         self.assertEqual(self.outcome(gateway, repositories=repositories)["reason_code"], "fork_requires_vm")
         # The base revision runs too, and a manual comparison chooses it freely.
         reversed_gateway = Gateway(workload, base=ids["head"], head=ids["base"])
         self.assertEqual(self.outcome(reversed_gateway, repositories=repositories)["reason_code"], "fork_requires_vm")
+
+    def test_even_same_repo_revisions_need_explicit_local_container_trust(self):
+        workload = {"key": "reference-api", "version": 1, "digest": load_bundle(BUNDLE).digest}
+        repositories = {"acme/api": Repository(self.directory / "unused", fetch=True)}
+        with patch("services.runner.agent._git") as fetch, patch("services.runner.agent.Prepared") as prepare:
+            body = self.outcome(Gateway(workload), repositories=repositories)
+        self.assertEqual(body["reason_code"], "repository_requires_vm")
+        fetch.assert_not_called()
+        prepare.assert_not_called()
 
     def test_only_the_repository_s_own_branches_are_trusted(self):
         repo = self.directory / "repo"
@@ -201,6 +211,12 @@ class RunnerTests(unittest.TestCase):
         cancelled = self.interrupted(Gateway(LAB, heartbeat=(409, {"code": "cancel_requested"})))
         self.assertEqual([body["outcome"] for body in cancelled], ["cancelled"])
         self.assertEqual(self.interrupted(Gateway(LAB, heartbeat=(409, {"code": "lease_lost"}))), [])
+
+    def test_unrecognized_renewal_rejections_stop_without_publishing(self):
+        for status, body in ((403, {}), (404, {}), (422, {}), (302, {}), (409, {"code": "unexpected"})):
+            with self.subTest(status=status):
+                self.assertEqual(self.interrupted(Gateway(LAB, heartbeat=(status, body))), [])
+        self.assertEqual(self.interrupted(Gateway(LAB, heartbeat=lambda: httpx.Response(409, content=b"not JSON"))), [])
 
     def test_shutdown_returns_the_run_to_the_queue(self):
         self.shutdown.set()

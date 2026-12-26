@@ -27,7 +27,9 @@ def _run(
         "explicit" if mode == "explicit" else "merge_base", verifies,
     )
     try:
-        return compare_revisions(request, driver, progress=lambda text: print(text, file=sys.stderr))
+        return compare_revisions(
+            request, driver, progress=lambda text: print(text, file=sys.stderr), record_terminal=True
+        )
     except GuestError as error:
         raise ValueError(f"{error.code}: {error}") from error
 

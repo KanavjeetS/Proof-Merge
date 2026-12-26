@@ -10,9 +10,9 @@ from dataclasses import dataclass
 from fractions import Fraction
 
 from packages.core.canonical import SCHEMA, digest
-from packages.core.evidence import evaluate, parse_evidence
+from packages.core.evidence import Evidence, evaluate, parse_evidence
 from packages.core.policy import parse_policy
-from packages.core.workload import parse_descriptor
+from packages.core.workload import Descriptor, parse_descriptor
 
 from .registry import (
     CLEAN_STRATUM,
@@ -46,18 +46,25 @@ class CaseRun:
     verdict: str
     claims: frozenset[Claim]
     components: tuple[str, ...]
+    failure_mode: str | None = None
 
 
 def case_runs(artifact: dict, benchmark: Benchmark) -> list[CaseRun]:
     """Recompute verdicts from a run's raw observations and check it used the frozen inputs."""
     manifest, policy = artifact["manifest"], artifact["policy"]
     budgets = parse_policy(policy)
-    if digest(policy) != benchmark.policy_sha256:
+    if not digest(policy) == manifest.get("policy_sha256") == benchmark.policy_sha256:
         raise ValueError(f"run {artifact['id']} used a policy other than the frozen one")
     evidence = parse_evidence(artifact["evidence"])
-    if evidence.comparison_digest != digest(manifest):
+    if not evidence.comparison_digest == digest(manifest) == artifact.get("comparison_sha256"):
         raise ValueError(f"run {artifact['id']} evidence does not belong to its manifest")
-    workload = parse_descriptor(manifest["workload"])
+    if "case_provenance" not in manifest:
+        raise ValueError("Legacy artifact has no per-case provenance; rerun the comparison before scoring")
+    if manifest["mode"] == "revisions":
+        workload = parse_descriptor(manifest["descriptor"])
+    else:
+        workload = parse_descriptor(manifest["workload"])
+    _check_provenance(manifest, artifact["evidence"]["environment"], evidence, workload, benchmark)
     report = evaluate(evidence, policy, workload)
     results = []
     for name in sorted({name for name, _ in workload.required}):
@@ -70,16 +77,76 @@ def case_runs(artifact: dict, benchmark: Benchmark) -> list[CaseRun]:
                 for metric, limits in case.thresholds.items()
             ):
                 raise ValueError(f"the policy disagrees with the frozen thresholds for {name}")
-        results.append(_case_run(name, case, report))
+        # A comparison-wide terminal receipt cannot prove distinct failure exercises for a whole batch.
+        terminal = evidence.terminal if len(evidence.cases) == 1 else "batch_interrupted" if evidence.terminal else None
+        results.append(_case_run(name, case, report, terminal))
     return results
 
 
-def _case_run(name: str, case: Case | None, report: dict) -> CaseRun:
+def _check_provenance(
+    manifest: dict, observed_environment: dict, evidence: Evidence, workload: Descriptor, benchmark: Benchmark
+) -> None:
+    """The envelope detects corruption; the independently frozen registry establishes expected inputs."""
+    names = {name for name, _ in workload.required}
+    recorded = manifest["case_provenance"]
+    if not isinstance(recorded, dict) or recorded.keys() != names or evidence.cases.keys() != names:
+        raise ValueError("case provenance, evidence and descriptor identify different cases")
+    if manifest.get("pairs") != 3 or type(manifest.get("pairs")) is not int:
+        raise ValueError("benchmark comparisons require three pairs")
+    if sorted(manifest["cases"]) != sorted(names):
+        raise ValueError("manifest case selection differs from descriptor")
+    required = set(workload.required)
+    for observations in (evidence.base, evidence.head):
+        if {(item.case, item.metric) for item in observations} != required:
+            raise ValueError("observed telemetry differs from workload; record unavailable measurements as missing")
+    for name in sorted(names):
+        item = recorded[name]
+        if not isinstance(item, dict) or evidence.cases[name].get("provenance_sha256") != digest(item):
+            raise ValueError(f"evidence provenance mismatch for {name}")
+        case = benchmark.cases.get(name)
+        if case is None:
+            continue  # reported as unlisted; never counts towards a gate
+        if manifest.get("repository") != case.repository:
+            raise ValueError(f"repository identity differs from the frozen record for {name}")
+        actual_runtime = manifest["runtime" if manifest["mode"] == "bundled-lab" else "runner"]
+        if case.runtime_sha256 is not None and digest(actual_runtime) != case.runtime_sha256:
+            raise ValueError(f"runtime identity differs from the frozen record for {name}")
+        expected = {"fixture_sha256": case.fixture_sha256, "seed": case.seed,
+                    "environment": case.environment, "oracle": case.oracle}
+        oracle_source = evidence.cases[name]["sources"].get("http.oracle.failures")
+        if (oracle_source and oracle_source["completeness"] != "missing"
+                and f"{oracle_source['source']} version {oracle_source['version']}" != case.oracle):
+            raise ValueError(f"observed oracle differs from the frozen record for {name}")
+        if digest(item) != digest(expected):
+            raise ValueError(f"fixture, seed, environment or oracle differs from the frozen record for {name}")
+        if set(case.required_telemetry) != {metric for key, metric in required if key == name}:
+            raise ValueError(f"telemetry differs from the frozen record for {name}")
+        if (name in workload.holdout) != (case.split == "holdout"):
+            raise ValueError(f"split differs from the frozen record for {name}")
+    if manifest["mode"] == "bundled-lab" and workload.kind == "bundled-lab":
+        runtime = manifest["runtime"]
+        expected_env = {"lab": runtime["lab_version"], "python": runtime["python"],
+                        "sqlite": runtime["sqlite"], "system": runtime["system"]}
+    elif manifest["mode"] == "revisions" and workload.kind == "guest":
+        runner = manifest["runner"]
+        expected_env = {"runner": runner["version"], **{key: runner[key] for key in
+                        ("image", "database_image", "resources", "isolation")}}
+        if any(not all(item["environment"].get(k) == v for k, v in expected_env.items())
+               or item["environment"] != observed_environment for item in recorded.values()):
+            raise ValueError("revision runner environment mismatch")
+        expected_env = observed_environment
+    else:
+        raise ValueError("unsupported comparison mode or workload kind")
+    if observed_environment != expected_env:
+        raise ValueError("observed runtime environment differs from the manifest")
+
+
+def _case_run(name: str, case: Case | None, report: dict, terminal: str | None) -> CaseRun:
     findings = [item for item in report["findings"] if item["case"] == name]
     decided = {
         item["metric"] for item in report["measurements"] if item["case"] == name and item["decision"] != "inconclusive"
     }
-    gaps = any(gap["case"] == name for gap in report["missingness"])
+    gaps = any(gap["case"] in (None, name) for gap in report["missingness"])
     telemetry = set(case.required_telemetry) if case else set()
     if findings:
         verdict = "fail"
@@ -93,7 +160,12 @@ def _case_run(name: str, case: Case | None, report: dict) -> CaseRun:
     components = tuple(
         dict.fromkeys(item["first_divergence"]["operation"] for item in findings if item["first_divergence"])
     )
-    return CaseRun(name, verdict, claims, components)
+    missing_data = any(
+        gap["case"] == name and gap["reason"] in {"missing_pairs", "no_observations"}
+        for gap in report["missingness"]
+    )
+    failure_mode = terminal or ("missing_data" if verdict == "inconclusive" and missing_data else None)
+    return CaseRun(name, verdict, claims, components, failure_mode)
 
 
 def score(benchmark: Benchmark, split: str, runs: Iterable[list[CaseRun]]) -> dict:
@@ -148,6 +220,8 @@ def score(benchmark: Benchmark, split: str, runs: Iterable[list[CaseRun]]) -> di
                 else "no_result"
                 if not results
                 else "handled"
+                if all(result.verdict == "inconclusive" and result.failure_mode == label.stratum for result in results)
+                else "wrong_failure_mode"
                 if all(result.verdict == "inconclusive" for result in results)
                 else "false_alarm"
             )
@@ -214,9 +288,24 @@ def score(benchmark: Benchmark, split: str, runs: Iterable[list[CaseRun]]) -> di
     if interval is None or interval[1] >= ENFORCEMENT_BOUND:
         upper = "undefined" if interval is None else f"{interval[1]:.1%}"
         blockers.append(f"false-positive upper bound is {upper}, below {ENFORCEMENT_BOUND:.0%} required")
+    if split != "holdout":
+        blockers.append("enforcement requires a frozen holdout, not development data")
+    for stratum in FAILURE_STRATA:
+        if not strata[stratum]:
+            blockers.append(f"no supported {stratum} failure-mode case was registered")
+    if any(verdict in {"no_result", "false_alarm", "wrong_failure_mode"} for verdict in failure_modes.values()):
+        blockers.append("every registered failure-mode case must execute and abstain")
     if "false_pass" in failure_modes.values():
         blockers.append("a missing-data, cancelled or failed-run case passed")
-    gates["enforcement"] = {"status": "not_met" if blockers else "met"}
+    if split == "holdout" and any(c.supported and c.runtime_sha256 is None for c in cases.values()):
+        blockers.append("supported holdout cases require preregistered runtime digests")
+    gate_status = "not_met" if blockers else "met"
+    for metric, gate in gates.items():
+        if gate["status"] != "met":
+            blockers.append(f"{metric} gate is {gate['status']}")
+            if gate_status != "not_met":
+                gate_status = gate["status"]
+    gates["enforcement"] = {"status": gate_status}
 
     return {
         "schema": SCHEMA,

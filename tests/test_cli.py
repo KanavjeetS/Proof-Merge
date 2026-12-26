@@ -61,6 +61,7 @@ class CLITests(unittest.TestCase):
         code, markdown, _ = self.call("export", run_id, "--format", "markdown")
         self.assertEqual(code, 0)
         self.assertIn("orders-20 | sql.select.count | 1 | 21 | 20 | 3", markdown)
+        self.assertIn(original["manifest"]["case_provenance"]["orders-20"]["fixture_sha256"], markdown)
         code, generated, _ = self.call("export", run_id, "--format", "pytest", "--case", "orders-20")
         self.assertEqual(code, 0)
         module = {}

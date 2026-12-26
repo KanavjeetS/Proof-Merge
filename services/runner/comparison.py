@@ -14,8 +14,8 @@ from packages.core.policy import parse_policy, policy_digest
 from packages.core.workload import Case, Intervention, Workload, descriptor, parse_descriptor, parse_workload
 
 from .dependencies import check_dependencies
-from .docker_driver import DATABASE_IMAGE, DockerDriver
-from .revisions import pin_revisions
+from .docker_driver import DATABASE_IMAGE, DockerDriver, GuestError, GuestStopped
+from .revisions import pin_revisions, repository_identity
 from .source import SourceArchive, export_tree
 from .supervisor import Plan, Supervisor
 
@@ -44,9 +44,10 @@ def load_bundle(directory: Path) -> Bundle:
         if path.is_symlink():
             raise ContractError("The fixture may not be a symbolic link")
         with path.open("rb") as stream:
-            fixture = stream.read(MAX_FIXTURE_BYTES + 1).replace(b"\r\n", b"\n")
+            fixture = stream.read(MAX_FIXTURE_BYTES + 1)
         if len(fixture) > MAX_FIXTURE_BYTES:
             raise ContractError("The fixture exceeds the size limit")
+        fixture = fixture.replace(b"\r\n", b"\n")
     identity = digest({"workload": document, "fixture_sha256": hashlib.sha256(fixture).hexdigest()})
     return Bundle(document, workload, fixture.decode("utf-8"), identity)
 
@@ -104,6 +105,7 @@ class Prepared:
             "schema": SCHEMA,
             "mode": MODE,
             "comparison": request.mode,
+            "repository": repository_identity(request.repo, base, pins.object_format),
             "base": base.sha,
             "head": pins.head.sha,
             "requested_base": pins.base.sha,
@@ -124,6 +126,19 @@ class Prepared:
                 "isolation": driver.isolation, "resources": driver.resources,
             },
         }
+        self.manifest["descriptor"] = self.descriptor()
+        self.manifest["case_provenance"] = {
+            case.key: {
+                "fixture_sha256": digest({"bundle_sha256": request.bundle.digest, "case": asdict(case)}),
+                "seed": 0,  # the verifier feeds fixed, scripted inputs; not a claim about the application's RNG
+                "environment": {
+                    "runner": RUNNER_VERSION, "image": image, "database": workload.database,
+                    "database_image": DATABASE_IMAGE, "isolation": driver.isolation, "resources": driver.resources,
+                },
+                "oracle": "verifier.http version 1",
+            }
+            for case in self.cases
+        }
         if request.verifies:
             self.manifest["verifies"] = request.verifies
 
@@ -132,6 +147,22 @@ class Prepared:
         summary = descriptor(self.request.bundle.workload, self.request.bundle.document)
         selected = {case.key for case in self.cases}
         return {**summary, "cases": [case for case in summary["cases"] if case["key"] in selected]}
+
+    def terminal_evidence(self, comparison_digest: str, terminal: str) -> dict:
+        """Keep an interrupted comparison auditable without inventing attempts, samples or findings."""
+        records = self.manifest["case_provenance"]
+        return {
+            "schema": SCHEMA, "comparison_digest": comparison_digest, "terminal": terminal,
+            "observations": {
+                side: [{"case": case.key, "metric": metric, "samples": []}
+                       for case in self.cases for metric in case.metrics]
+                for side in ("base", "head")
+            },
+            "cases": {name: {"provenance_sha256": digest(item), "sources": {}, "base": [], "head": []}
+                      for name, item in records.items()},
+            "environment": records[self.cases[0].key]["environment"],
+            "limitations": [{"code": terminal, "detail": "Execution stopped before a complete comparison"}],
+        }
 
     def execute(self, driver: DockerDriver, comparison_digest: str, stop: threading.Event | None = None) -> dict:
         plan = Plan(
@@ -143,20 +174,34 @@ class Prepared:
             head=self.head.data,
             cases=self.cases,
             interventions=self.interventions,
-            environment={"runner": RUNNER_VERSION, "image": self.manifest["runner"]["image"]},
+            environment={
+                "runner": RUNNER_VERSION, "image": self.manifest["runner"]["image"],
+                "database": self.request.bundle.workload.database, "database_image": DATABASE_IMAGE,
+            },
+            provenance={name: digest(value) for name, value in self.manifest["case_provenance"].items()},
         )
         return Supervisor(driver, stop).run(plan)
 
 
 def compare_revisions(
     request: Request, driver: DockerDriver, stop: threading.Event | None = None,
-    progress: Callable[[str], None] = lambda _: None,
+    progress: Callable[[str], None] = lambda _: None, *, record_terminal: bool = False,
 ) -> dict:
     """Run one comparison and return its manifest, report and evidence."""
     progress("Pinning revisions and preparing the runner image")
     driver.sweep()
     prepared = Prepared(request, driver)
     progress(f"Measuring {len(prepared.cases)} cases in three fresh pairs")
-    evidence = prepared.execute(driver, digest(prepared.manifest), stop)
+    comparison_digest = digest(prepared.manifest)
+    try:
+        evidence = prepared.execute(driver, comparison_digest, stop)
+    except (GuestStopped, KeyboardInterrupt):
+        if not record_terminal:
+            raise
+        evidence = prepared.terminal_evidence(comparison_digest, "cancelled")
+    except GuestError:
+        if not record_terminal:
+            raise
+        evidence = prepared.terminal_evidence(comparison_digest, "failed_run")
     report = evaluate(parse_evidence(evidence), request.policy, parse_descriptor(prepared.descriptor()))
     return {"manifest": prepared.manifest, "report": report, "evidence": evidence}

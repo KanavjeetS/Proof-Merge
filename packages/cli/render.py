@@ -40,6 +40,14 @@ def render_markdown(artifact: dict) -> str:
         f"{row['maximum']} | {row['unit']} | {row['sample_size']} | {row['decision']} |"
         for row in report["measurements"]
     ]
+    provenance = manifest.get("case_provenance")
+    if provenance:
+        lines += ["", "## Replay inputs", "", f"- Repository: `{manifest['repository']}`",
+                  "", "| Case | Fixture SHA-256 | Fixed input seed | Oracle |", "| --- | --- | ---: | --- |"]
+        for name, item in sorted(provenance.items()):
+            lines.append(f"| {_cell(name)} | `{item['fixture_sha256']}` | {item['seed']} | {_cell(item['oracle'])} |")
+    if terminal := artifact["evidence"].get("terminal"):
+        lines.append(f"\nTerminal receipt: **{terminal}**. No completed measurements.")
     for finding in report["findings"]:
         lines += [
             "",

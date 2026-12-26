@@ -47,6 +47,7 @@ class Plan:
     cases: tuple[Case, ...]
     interventions: tuple[Intervention, ...] = ()
     environment: dict[str, str] = field(default_factory=dict)
+    provenance: dict[str, str] = field(default_factory=dict)
 
 
 class _Arm:
@@ -114,6 +115,7 @@ class Supervisor:
             "observations": {name: arm.observations() for name, arm in arms.items()},
             "cases": {
                 case.key: {
+                    **({"provenance_sha256": plan.provenance[case.key]} if plan.provenance else {}),
                     "sources": self._sources(case), "input_size": case.input_size,
                     "base": arms["base"].attempts[case.key], "head": arms["head"].attempts[case.key],
                 }

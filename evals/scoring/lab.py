@@ -4,12 +4,12 @@ The second run is an independent repeat, which measures reproducibility without
 adding samples.
 """
 
-import hashlib
 import sys
 import tempfile
 from pathlib import Path
 from uuid import uuid4
 
+from evals.lab.workloads import lab_provenance
 from packages.cli.artifacts import save_run
 from packages.cli.lab import compare_lab
 from packages.core.canonical import SCHEMA, digest
@@ -24,9 +24,8 @@ REGISTRY = ROOT / "evals" / "registry"
 
 
 def fixture_digest(case: str) -> str:
-    """Identify a lab fixture by its source, independent of checkout line endings."""
-    source = ROOT / "evals" / "lab" / ("orders.py" if case.startswith("orders-") else "support.py")
-    return hashlib.sha256(source.read_bytes().replace(b"\r\n", b"\n")).hexdigest()
+    """Hash the same concrete recipe and sources that the trusted lab actually uses."""
+    return str(lab_provenance(case)["fixture_sha256"])
 
 
 def lab_benchmark() -> Benchmark:

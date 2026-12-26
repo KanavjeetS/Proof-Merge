@@ -129,3 +129,13 @@ Each PR records requirement IDs, scope, exact test commands and outcomes, outsta
 |R10|3, 4|Owner-only versioning, retention, budget and enforcement updates with audit, concurrency control and trusted policy sourcing.|
 |R11|2, 4|A new SHA reuses the original base, exercises failed and unseen cases, and links the unchanged failed evidence.|
 |R12|1, 2, 3|Timeout, empty case selection, truncated trace, exhausted budget and invalid base all produce visible non-pass states.|
+
+## Evidence hardening acceptance (feature branch)
+
+- A clean fixture's explicit no-findings result is not interchangeable with an absent case.
+- New CLI artifacts bind each case's frozen recipe and measurement context; absent provenance is not inferred.
+- Enforcement remains blocked without a real frozen holdout, at least 100 independent clean control families,
+  and demonstrated handling of missing data, cancellation and failed runs. More synthetic variants do not meet this bar.
+- Hosted Docker revision execution is an explicit per-repository trust decision; no VM isolation has been demonstrated.
+- Release acceptance and migration are documented in [evaluation](docs/evaluation.md) and
+  [the boundary decision](docs/decisions/0002-guest-boundary.md).

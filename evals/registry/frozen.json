@@ -6,6 +6,11 @@
         "policy_sha256": "fdbaa139cd97cce49802a573bf3e66f5e810320059435556ca0c7928c3e93fbd",
         "registry_sha256": "29b8138c1ec7ccf0f0cd76546a1c5c5a48eb6d3d399dcefb6acab92a4e765a31",
         "labels_sha256": "3458c0d592af642b07064672f56abce4cf6633063a20e256759a0815717e425d"
+      },
+      "2": {
+        "policy_sha256": "fdbaa139cd97cce49802a573bf3e66f5e810320059435556ca0c7928c3e93fbd",
+        "registry_sha256": "16bc4f601b3a33ce6e2efc07abd06cba067bc605d3241f49aae7d36f67b90817",
+        "labels_sha256": "e8ef4904170db5f35db8d00caf0151f2966f3e2ee769a209c466651bb40a0d06"
       }
     }
   }

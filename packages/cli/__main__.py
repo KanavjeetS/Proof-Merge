@@ -105,6 +105,10 @@ def store(runs_dir: Path, policy: dict, result: dict, parent_id: str | None = No
         print(f"{finding['case']} {finding['metric']}: {finding['base']} -> {finding['head']}")
     for gap in report["missingness"]:
         print(f"missing {gap['case'] or 'run'} {gap['metric'] or ''}: {gap.get('detail', gap['reason'])}")
+    terminal = result["evidence"].get("terminal")
+    if terminal:
+        print(f"Terminal receipt: {terminal}; no completed measurements", file=sys.stderr)
+        return decide("cancelled" if terminal == "cancelled" else "failed", None).exit_code
     return decide("complete", report["verdict"]).exit_code
 
 

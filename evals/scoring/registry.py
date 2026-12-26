@@ -70,6 +70,7 @@ class Case:
     thresholds: dict[str, tuple[int, int]]
     split: str
     supported: bool
+    runtime_sha256: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -189,7 +190,9 @@ def _reject_copied_fixes(registry_document: dict, fixes: list[str]) -> None:
 
 
 def _case(value: object) -> Case:
-    fields = record(value, "case", _CASE_FIELDS)
+    fields = record(value, "case", _CASE_FIELDS, ("runtime_sha256",))
+    if "runtime_sha256" in fields and not is_digest(fields["runtime_sha256"]):
+        raise ContractError("runtime_sha256 must be a SHA-256 digest")
     name = key(fields["id"], "case id")
     revisions = record(fields["revisions"], f"{name} revisions", ("base", "head"))
     if not is_digest(fields["fixture_sha256"]):
@@ -227,6 +230,7 @@ def _case(value: object) -> Case:
         thresholds=thresholds,
         split=choice(fields["split"], f"{name} split", SPLITS),
         supported=boolean(fields["supported"], f"{name} supported"),
+        runtime_sha256=fields.get("runtime_sha256"),
     )
 
 

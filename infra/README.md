@@ -95,6 +95,8 @@ controls that machine.
    [the systemd unit](runner/proofmerge-runner.service). The unit can write only to `/var/lib/proofmerge`, so keep the
    clones there. Make it the home directory of the `proofmerge` user, which also holds the read-only Git credential.
 
+By default a registered repository does not authorize shared-kernel execution of any of its revisions. On a dedicated disposable host only, set `"trust_container_revisions": true` in its repository entry to permit trusted own-branch comparisons. Leave it unset for unknown code. Without it, revisions return `repository_requires_vm`; the bundled synthetic lab still works.
+
 The runner refuses pull requests from forks, because its Docker guests share a kernel with the host
 ([decision 0002](../docs/decisions/0002-guest-boundary.md)). Those checks end as inconclusive with the reason
 `fork_requires_vm`.
