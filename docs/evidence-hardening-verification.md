@@ -64,3 +64,8 @@ Final local verification against a fresh disposable PostgreSQL 16.2 server using
 ### Hosted image identity follow-up
 
 Run 51944785837 passed its six individual owned-fixture arms, but their independently built application IDs differed. The failed aggregate does not demonstrate a valid paired comparison. The hosted-only replacement builds a normalized, hash-locked wheel overlay, appends it to verified base layers, and locally loads a deterministic OCI/Docker-compatible archive. It still requires the six **actual daemon-inspected** image IDs to match. No registry, paid runner, artifact storage, credential, or live deployment is needed. Local archive/identity tests are not a substitute for a new green hosted aggregation or independent holdout.
+
+
+### Measured images and kernel divergence
+
+[Standard CI](https://github.com/KanavjeetS/Proof-Merge/actions/runs/51954678037) passed on PR #5 head `784db512`. [Six hosted arms](https://github.com/KanavjeetS/Proof-Merge/actions/runs/51954678098) returned identical app/database image IDs and the prescribed counts. The [strict aggregate](https://github.com/KanavjeetS/Proof-Merge/actions/runs/51954678098/job/160634511226) failed correctly because one arm used the AWS kernel rather than the Azure kernel. See [the exact identities, six-receipt offline reconciliation and scope](hosted-fixture-verification.md#observed-run-not-an-acceptance-benchmark). Subsequent code preserves the strict failure and separately reports count portability; this is not hosted verification of the new code, external acceptance, a production rollout, or a score increase.

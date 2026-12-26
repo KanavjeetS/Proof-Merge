@@ -181,24 +181,26 @@ def _read_receipt(envelope: dict, context: dict, arm: str, pair: int) -> dict:
     shared = ("repo", "commit", "tree", "run_id", "attempt", "runner")
     if any(seen[key] != context[key] for key in shared) or not is_digest(seen["boot_sha256"]):
         raise ValueError("Fixture arm was measured on a different workflow revision or attempt")
-    for key in ("image_version", "kernel", "python"):
-        string(seen[key], key, 128)
+    for key, value in (("image_version", seen["image_version"]), ("kernel", seen["kernel"]),
+                       ("python", seen["python"]), ("docker_version", receipt["docker_version"])):
+        # Version-only labels may enter a Markdown table. Reject missing/sentinel or markup values.
+        if not re.fullmatch(r"[0-9][0-9A-Za-z.+_-]{0,127}", string(value, key, 128)):
+            raise ValueError("Expected a reported, version-shaped hosted runtime identifier")
     if receipt["containment_probe_sha256"] != PROBE_SHA or receipt["cleanup"] != "empty":
         raise ValueError("Fixture containment probe or cleanup evidence is absent")
     _image_id(receipt["database_image_id"])
-    string(receipt["docker_version"], "Docker version", 64)
     _image_id(receipt["manifest"]["runner"]["image"])
     return receipt
 
 
-def assemble(envelopes: dict[tuple[str, int], dict], context: dict) -> dict:
-    """Reconcile all six independent job receipts and recompute the normal comparison report."""
+def _reconcile(envelopes: dict[tuple[str, int], dict], context: dict) -> dict:
+    """Check all six arms; never use the aggregate machine as a seventh measured runtime."""
     order = [(arm, pair) for pair in range(1, REQUIRED_PAIRS + 1) for arm in ARMS]
     if set(envelopes) != set(order):
         raise ValueError("Exactly six distinct fixture arm receipts are required")
     received = [_read_receipt(envelopes[(arm, pair)], context, arm, pair) for arm, pair in order]
-    if len({item["context"]["boot_sha256"] for item in received} | {context["boot_sha256"]}) != len(order) + 1:
-        raise ValueError("Fixture arms and aggregation did not report distinct Linux boots")
+    if len({item["context"]["boot_sha256"] for item in received}) != len(order):
+        raise ValueError("Fixture arms did not report six distinct Linux boots")
     first = received[0]
     image = first["manifest"]["runner"]["image"]
     # Reconstruct approved Git source, workload, policy and per-case digests on
@@ -207,7 +209,8 @@ def assemble(envelopes: dict[tuple[str, int], dict], context: dict) -> dict:
     with tempfile.TemporaryDirectory() as directory:
         expected_manifest = _prepare(Path(directory), _ExpectedImage(image)).manifest
     comparison_digest = digest(expected_manifest)
-    stable = ("image_version", "kernel", "python")
+    stable = ("image_version", "python")
+    strata: dict[str, list[str]] = {}
     for item in received:
         if digest(item["manifest"]) != comparison_digest:
             raise ValueError("Fixture arms differ in immutable image, source, policy or workload")
@@ -215,6 +218,7 @@ def assemble(envelopes: dict[tuple[str, int], dict], context: dict) -> dict:
             raise ValueError("Fixture arms used different PostgreSQL images or Docker versions")
         if any(item["context"][key] != first["context"][key] for key in stable):
             raise ValueError("Fixture arms used different hosted runtime versions")
+        strata.setdefault(item["context"]["kernel"], []).append(f"{item['pair']}-{item['arm']}")
     descriptor = parse_descriptor(expected_manifest["descriptor"])
     required = set(descriptor.required)
     cases: dict[str, dict] = {name: {"base": [], "head": []} for name in CASES}
@@ -271,14 +275,54 @@ def assemble(envelopes: dict[tuple[str, int], dict], context: dict) -> dict:
     if any(report["usage"][arm]["provenance"] != "simulated" or report["usage"][arm]["models"] !=
            {"fixture-classifier-v1": REQUIRED_PAIRS * (1 if arm == "base" else 2)} for arm in ARMS):
         raise ValueError("The model attempt evidence is not the known offline fixture")
-    return {"schema": SCHEMA, "kind": "owned-fixture-hosted-job-verification", "scope": "synthetic-development-only",
+    return {"schema": SCHEMA, "kind": "owned-fixture-count-reconciliation", "scope": "synthetic-development-only",
             "host_boundary": "distinct standard GitHub-hosted jobs; contained Docker guest, no VM attestation",
             "context": context, "arm_boots": [item["context"]["boot_sha256"] for item in received],
             "arm_receipts": [envelopes[key]["sha256"] for key in order], "manifest": expected_manifest,
             "comparison_sha256": comparison_digest, "evidence_sha256": digest(evidence),
             "measurements": report["measurements"], "verdict": report["verdict"],
             "model_usage": "simulated local gateway, no live provider traffic", "containment_probe_sha256": PROBE_SHA,
-            "database_image_id": first["database_image_id"], "docker_version": first["docker_version"]}
+            "database_image_id": first["database_image_id"], "docker_version": first["docker_version"],
+            "arm_runtime": {key: first["context"][key] for key in stable}, "kernel_strata": strata}
+
+
+def _live_reconciliation(envelopes: dict[tuple[str, int], dict], context: dict) -> dict:
+    record = _reconcile(envelopes, context)
+    if not is_digest(context["boot_sha256"]) or context["boot_sha256"] in record["arm_boots"]:
+        raise ValueError("Fixture arms and aggregation did not report distinct Linux boots")
+    return record
+
+
+def _strict_card(record: dict) -> dict:
+    if len(record["kernel_strata"]) != 1:
+        raise ValueError("Fixture arms used different hosted runtime versions (kernel); strict comparison rejected")
+    return {**record, "kind": "owned-fixture-hosted-job-verification"}
+
+
+def assemble(envelopes: dict[tuple[str, int], dict], context: dict) -> dict:
+    """Exact-runtime aggregate; a portability observation does not satisfy this contract."""
+    return _strict_card(_live_reconciliation(envelopes, context))
+
+
+def _portability_summary(card: dict) -> str:
+    # Called only after source, images, boots, all raw counts, oracles and cleanup validate.
+    lines = ["## Owned synthetic fixture: count portability (not a strict comparison)", "",
+             "All six assigned arms were included, across six distinct measuring boots. "
+             "Each produced its prescribed counts and all 18 response oracles passed.",
+             "", "| Observed kernel | Assigned pair-side arms |", "| --- | --- |"]
+    for kernel, arms in sorted(card["kernel_strata"].items()):
+        lines.append(f"| `{kernel}` | {', '.join(arms)} |")
+    lines.extend(["", f"App image: `{card['manifest']['runner']['image']}`",
+                  f"Database image: `{card['database_image_id']}`",
+                  f"Runner image: `{card['arm_runtime']['image_version']}`; Python: `{card['arm_runtime']['python']}`; "
+                  f"Docker: `{card['docker_version']}`", "",
+                  "Every pair: populated orders 1 → 21 SQL reads; empty orders 1 → 1; scripted model attempts 1 → 2.",
+                  f"Comparison digest: `{card['comparison_sha256']}`; evidence digest: `{card['evidence_sha256']}`.",
+                  "", "Individual strata need not include both sides. No claim of equal timings or cross-kernel "
+                  "causality, no external benchmark, enforcement authorization or VM attestation."])
+    if len(card["kernel_strata"]) != 1:
+        lines.append("**Mixed kernels: portability only. The strict exact-runtime gate fails.**")
+    return "\n".join(lines) + "\n"
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -308,10 +352,14 @@ def main(argv: list[str] | None = None) -> int:
                     if not raw or len(raw) > MAX_RECEIPT_BYTES:
                         raise ValueError("Missing or oversized upstream fixture receipt")
                     envelopes[side, pair] = parse_json_object(raw)
-            result = assemble(envelopes, context)
+            card = _live_reconciliation(envelopes, context)
+            summary = Path(os.environ["GITHUB_STEP_SUMMARY"])
+            with summary.open("a", encoding="utf-8") as output:
+                output.write(_portability_summary(card))
+            result = _strict_card(card)  # May fail the job AFTER publishing the distinct, weaker observation.
             print(json.dumps(result, indent=2))
-            with Path(os.environ["GITHUB_STEP_SUMMARY"]).open("a", encoding="utf-8") as output:
-                output.write("## Owned synthetic fixture: six independent hosted jobs\n\n")
+            with summary.open("a", encoding="utf-8") as output:
+                output.write("\n## Exact hosted runtime: verified for this owned synthetic fixture\n\n")
                 output.write(f"Comparison SHA-256: `{result['comparison_sha256']}`\n\n")
                 output.write("Detected both known defects, preserved the clean control and verified all oracles. "
                              "No external holdout or VM-grade attestation. See raw bounded arm receipts in job logs.\n")
