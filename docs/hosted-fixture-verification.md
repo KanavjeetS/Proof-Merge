@@ -38,3 +38,68 @@ A subsequent **offline read-only reconciliation** parsed the six original envelo
 Local verification exercises real Git fixture creation, receipt reconciliation and tamper/failure cases with a scripted guest, and structurally parses both YAML workflows. The local development environment has no Docker and cannot verify the actual BuildKit exporter, guest probe, independent Linux boots or remote jobs. Future candidate trees need their own hosted checks. Rerun the entire workflow (not only failed jobs) if necessary; mixed workflow attempt IDs are rejected even if all counts match. Record the exact workflow URL, checked-out commit, matching runner image ID, six actual receipt digests, cleanup/probe result and comparison digest. Do not count a skipped or partially successful workflow as an exact hosted comparison; do not rerun just to select favorable kernels.
 
 Rollback is a normal reviewed revert of the feature changes. No default-branch or production configuration should be modified by this workflow.
+
+## Supplementary owned-lab microVM replay (2026-12-26)
+
+[Standard CI](https://github.com/KanavjeetS/Proof-Merge/actions/runs/51961358391) passed all six jobs on PR #5 head `8e5def563281fe42cb155db02e4f28e4248761fb`, tree `e2cdfc1267571879e8d43b03a472f010b3142b94`. On the [separate owned hosted run](https://github.com/KanavjeetS/Proof-Merge/actions/runs/51961358409), all six measuring jobs succeeded, but the [aggregate](https://github.com/KanavjeetS/Proof-Merge/actions/runs/51961358409/job/160655396840) failed with `Fixture arms used different hosted runtime versions (kernel); strict comparison rejected`. The six measuring boots were distinct. The app/database image IDs remained the same as the historical run above; kernels were `7.0.0-1020-azure` and `7.0.0-1018-aws`. Each of the three assigned pairs returned three successful HTTP oracles per side, orders SQL reads 1→21, empty-page SQL reads 1→1, and scripted model attempts 1→2. These observed counts agree, but the count-only summary file was not directly inspected, there is no matched cross-kernel comparison, and the strict gate remains failed.
+
+A separate experiment replayed only the repository-owned synthetic lab in two fresh [Vercel Sandbox Firecracker microVMs](https://vercel.com/docs/sandbox). The experiments used the same digest-pinned managed image, matching **observed** kernel `6.18.67`, CPython `3.14.4`, and SQLite `3.46.1`, with separate boot digests. The provider reported deny-all network policy, zero exposed routes, nonpersistent storage and both sessions stopped on request. The runtime limit was 180 seconds per VM, with a 60-second command limit and 45-second test subprocess limit. Neither session had application credentials, production mounts, model API calls, or an external-code workload. The two recorded active-CPU times totalled 5,196 ms. This is a bounded test with the existing Hobby project, not a cost or isolation guarantee for future runs.
+
+The exact [machine-readable receipts](vercel-owned-lab-replay-2026-12-26.json) contain the 20-file source manifest, deterministic source archive digest, pinned image reference, verbatim runner source and its digest, canonical result payloads/digests, provider session and command identifiers, exit results, and lifecycle/usage observations. The only exported lab result is a digest of normalized observations. No raw output, raw boot identifiers, credentials, project or team identifiers, or environment dumps are included. Provider identifiers are audit references, not access tokens. Receipt hashes cover canonical JSON payloads; these are not provider-signed attestations.
+
+Each VM ran six unit tests successfully, including ten synthetic HTTP cases with three base/head pairs per case (60 HTTP observations). A separate replay of those same owned cases on each VM returned the same canonical observation digest as the original local run:
+
+`58c561312a04f11b26db09d9d356607b9c0496bc0feec9e46d7deafe7f985f91`
+
+This demonstrates reproducibility of this **owned SQLite/HTTP synthetic lab** on two separately booted, observed-matching managed runtimes. It is not a new independent dataset, an external benchmark, a live inference/latency or billed-usage test, a six-arm PostgreSQL/pg_stat_statements replay, or an evaluated arbitrary-code containment boundary. The managed image did not contain a Docker daemon or PostgreSQL in the preceding probe. No strict PostgreSQL hosted comparison was issued. Neither the strict gate nor the release-readiness criteria have been relaxed; no claim of production verification, score increase or external holdout credit follows from these runs.
+
+### Reproduction
+
+Run from a clean checkout containing the pinned source tree. The following only reads Git objects and produces a local archive; it does not authenticate, create a VM or contact a provider. It validates the allowlist and file bytes against the receipt manifest and, with the same compressor implementation as the original producer (CPython 3.12.16, zlib 1.4), checks the original archive digest.
+
+```python
+import gzip
+import hashlib
+import io
+import json
+import pathlib
+import subprocess
+import tarfile
+
+record = json.loads(pathlib.Path(
+    "docs/vercel-owned-lab-replay-2026-12-26.json"
+).read_text())
+tree = record["source_tree"]
+sha = lambda data: hashlib.sha256(data).hexdigest()
+canon = lambda value: json.dumps(
+    value, sort_keys=True, separators=(",", ":")
+).encode()
+paths = subprocess.check_output([
+    "git", "ls-tree", "-r", "--name-only", tree,
+    "packages/adapters", "packages/core", "evals/lab",
+    "tests/__init__.py", "tests/test_lab.py",
+], text=True).splitlines()
+assert sorted(paths) == sorted(record["source_manifest"])
+tar_buffer = io.BytesIO()
+with tarfile.open(fileobj=tar_buffer, mode="w") as tar:
+    for path in sorted(paths):
+        data = subprocess.check_output(["git", "show", f"{tree}:{path}"])
+        assert sha(data) == record["source_manifest"][path]
+        entry = tarfile.TarInfo(path)
+        entry.size, entry.mode, entry.mtime = len(data), 0o644, 0
+        tar.addfile(entry, io.BytesIO(data))
+archive_buffer = io.BytesIO()
+with gzip.GzipFile(fileobj=archive_buffer, mode="wb",
+                   compresslevel=9, mtime=0) as gz:
+    gz.write(tar_buffer.getvalue())
+archive = archive_buffer.getvalue()
+assert sha(canon(record["source_manifest"])) == record["manifest_sha256"]
+assert sha(archive) == record["archive_sha256"]
+assert sha(record["runner_source"].encode()) == record["runner_sha256"]
+for run in record["runs"]:
+    assert sha(canon(run["receipt"])) == run["receipt_hash"]
+# Keep the archive outside the source tree.
+pathlib.Path("owned-lab-source.tar.gz").write_bytes(archive)
+```
+
+For a new provider run, first independently verify plan/quota and [image pinning](https://vercel.com/docs/sandbox/concepts/images); provisioning must be separately authorized. Create two fresh nonpersistent sandboxes, each with the exact recorded image, architecture, region, vCPUs, memory and timeout, deny-all egress, no routes, no mounts and no injected credentials. Before executing any source, verify archive SHA-256 outside and inside the sandbox. Transfer only that owned source bundle; inspect the archive member names and reject anything other than the exact listed regular files, then extract in a new empty directory. Execute `python3 -B -c <runner_source> <canonical source_manifest JSON>` from that directory with a 60-second deadline. The inline runner checks all extracted files before import or execution, then runs the owned lab, hashes normalized observations and emits a receipt. Do not use the historical receipt as proof of a new execution. Independently observe and record fresh boot digests, matching measured runtime, result digests/exit and provider stop state; stop both VMs in a finally/cleanup path even if an assertion or command fails. Compare the observation digest rather than the test log hash, since test timing varies. Any runtime drift or incomplete run must be reported as such, without generating synthetic provider or GitHub identities.
