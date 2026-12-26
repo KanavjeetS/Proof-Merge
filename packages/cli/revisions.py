@@ -4,6 +4,9 @@ import argparse
 import sys
 from pathlib import Path
 
+from packages.core.admission import parse_admission
+from packages.core.replay import check_patch_manifest, check_replay_identity
+
 MODE = "revisions"
 
 
@@ -22,13 +25,23 @@ def _run(
     driver = DockerDriver()
     if original is not None and driver.image() != original["manifest"]["runner"]["image"]:
         raise ValueError("The original runner image is unavailable, so this would not be a replay")
+    receipt = original["manifest"].get("admission") if original is not None and verifies is None else None
+    admission = parse_admission(receipt["spec"]) if receipt is not None else None
     request = Request(
         args.repo, base, head, policy, bundle, cases, intervention,
-        "explicit" if mode == "explicit" else "merge_base", verifies,
+        "explicit" if mode == "explicit" else "merge_base", verifies, admission,
     )
+    def validate_pins(manifest: dict) -> None:
+        if original is not None:
+            if verifies is None:
+                check_replay_identity(original["manifest"], manifest)
+            else:
+                check_patch_manifest(original, manifest)
+
     try:
         return compare_revisions(
-            request, driver, progress=lambda text: print(text, file=sys.stderr), record_terminal=True
+            request, driver, progress=lambda text: print(text, file=sys.stderr), record_terminal=True,
+            validate_pins=validate_pins,
         )
     except GuestError as error:
         raise ValueError(f"{error.code}: {error}") from error
@@ -41,11 +54,14 @@ def compare(args: argparse.Namespace, policy: dict, base: str, head: str, mode: 
 def replay(original: dict, case: str, args: argparse.Namespace) -> dict:
     """Run one pinned case again from the same source, workload, policy and image."""
     manifest = original["manifest"]
+    interventions = manifest["interventions"]
+    intervention = interventions[0]["key"] if interventions else None
+    if len(interventions) > 1 or args.intervention not in (None, intervention):
+        raise ValueError("Replay cannot change the original intervention")
     result = _run(
-        args, original["policy"], manifest["base"], manifest["head"], "explicit", (case,), args.intervention, original
+        args, original["policy"], manifest["base"], manifest["head"], "explicit", (case,), intervention, original
     )
-    if result["manifest"]["source_sha256"] != manifest["source_sha256"]:
-        raise ValueError("The pinned sources differ from the original run")
+    check_replay_identity(manifest, result["manifest"])
     return result
 
 

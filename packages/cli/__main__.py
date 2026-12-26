@@ -6,13 +6,13 @@ import sys
 from dataclasses import asdict
 from pathlib import Path
 from typing import NoReturn
-from uuid import uuid4
 
 from evals.lab.workloads import CASES
 from packages.core.policy import DECISIONS, DEFAULT_POLICY, decide
+from packages.core.replay import ParentKind
 
 from . import lab, revisions
-from .artifacts import SCHEMA, canonical_json, digest, load_run, read_json, save_run
+from .artifacts import canonical_json, load_run, read_json, save_comparison
 from .render import render_markdown, render_pytest
 
 POLICY_NAME = "proofmerge-policy.json"
@@ -79,27 +79,11 @@ def load_policy(path: Path | None) -> dict:
     return read_json(path or Path(POLICY_NAME))
 
 
-def store(runs_dir: Path, policy: dict, result: dict, parent_id: str | None = None) -> int:
+def store(runs_dir: Path, policy: dict, result: dict, parent_id: str | None = None,
+          parent_kind: ParentKind | None = None) -> int:
     """Persist a finished run, print its summary and return the contract exit code."""
-    run_id = str(uuid4())
+    run_id = save_comparison(runs_dir, policy, result, parent_id, parent_kind)
     report = result["report"]
-    prefix = "" if runs_dir.resolve() == DEFAULT_RUNS_DIR.resolve() else "--runs-dir <RUNS_DIR> "
-    suffix = " --repo <REPO> --workload <WORKLOAD>" if result["manifest"]["mode"] == revisions.MODE else ""
-    for finding in report["findings"]:
-        finding["replay_command"] = f"proofmerge {prefix}replay {run_id} --case {finding['case']}{suffix}"
-    save_run(
-        runs_dir,
-        {
-            "schema": SCHEMA,
-            "id": run_id,
-            "parent_id": parent_id,
-            "comparison_sha256": digest(result["manifest"]),
-            "manifest": result["manifest"],
-            "policy": policy,
-            "report": report,
-            "evidence": result["evidence"],
-        },
-    )
     print(f"{report['verdict']} {run_id}")
     for finding in report["findings"]:
         print(f"{finding['case']} {finding['metric']}: {finding['base']} -> {finding['head']}")
@@ -156,11 +140,11 @@ def run(args: argparse.Namespace) -> int:
             raise ValueError("The selected case is absent from the original run")
         rerun = revisions.replay if original["manifest"]["mode"] == revisions.MODE else lab.replay_lab
         result = rerun(original, args.case, args)
-        return store(args.runs_dir, original["policy"], result, parent_id=args.run)
+        return store(args.runs_dir, original["policy"], result, parent_id=args.run, parent_kind="replay")
     elif args.command == "verify-patch":
         original = load_run(args.runs_dir, args.run)
         result = revisions.verify_patch(original, args)
-        return store(args.runs_dir, original["policy"], result, parent_id=args.run)
+        return store(args.runs_dir, original["policy"], result, parent_id=args.run, parent_kind="patch")
     else:
         artifact = load_run(args.runs_dir, args.run)
         if args.format == "json":

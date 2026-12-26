@@ -1,9 +1,10 @@
 """Serialization and local storage for the trusted lab."""
 
 from pathlib import Path
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from packages.core.canonical import MAX_JSON_BYTES, SCHEMA, canonical_json, digest, parse_json_object
+from packages.core.replay import ParentKind, lineage_kind
 
 
 def read_json(path: Path) -> dict:
@@ -21,6 +22,21 @@ def save_run(runs_dir: Path, artifact: dict) -> None:
     with pending.open("xb") as stream:
         stream.write(data)
     pending.replace(run_dir / "report.json")
+
+
+def save_comparison(runs_dir: Path, policy: dict, result: dict, parent_id: str | None = None,
+                    parent_kind: ParentKind | None = None) -> str:
+    """Write the same exportable receipt for CLI, lab and benchmark runner results."""
+    run_id = str(uuid4())
+    prefix = "" if runs_dir.resolve() == Path(".proofmerge/runs").resolve() else "--runs-dir <RUNS_DIR> "
+    suffix = " --repo <REPO> --workload <WORKLOAD>" if result["manifest"]["mode"] == "revisions" else ""
+    for finding in result["report"]["findings"]:
+        finding["replay_command"] = f"proofmerge {prefix}replay {run_id} --case {finding['case']}{suffix}"
+    artifact = {**result, "schema": SCHEMA, "id": run_id, "parent_id": parent_id, "parent_kind": parent_kind,
+                "comparison_sha256": digest(result["manifest"]), "policy": policy}
+    lineage_kind(artifact)
+    save_run(runs_dir, artifact)
+    return run_id
 
 
 def load_run(runs_dir: Path, run_id: str) -> dict:

@@ -7,12 +7,10 @@ adding samples.
 import sys
 import tempfile
 from pathlib import Path
-from uuid import uuid4
 
 from evals.lab.workloads import lab_provenance
-from packages.cli.artifacts import save_run
+from packages.cli.artifacts import save_comparison
 from packages.cli.lab import compare_lab
-from packages.core.canonical import SCHEMA, digest
 from packages.core.policy import DEFAULT_POLICY
 
 from .__main__ import INVALID_INPUT, render, score_directory
@@ -38,21 +36,7 @@ def lab_benchmark() -> Benchmark:
 
 def run_once(results: Path, parent_id: str | None) -> str:
     result = compare_lab(DEFAULT_POLICY, None)
-    run_id = str(uuid4())
-    save_run(
-        results,
-        {
-            "schema": SCHEMA,
-            "id": run_id,
-            "parent_id": parent_id,
-            "comparison_sha256": digest(result["manifest"]),
-            "manifest": result["manifest"],
-            "policy": DEFAULT_POLICY,
-            "report": result["report"],
-            "evidence": result["evidence"],
-        },
-    )
-    return run_id
+    return save_comparison(results, DEFAULT_POLICY, result, parent_id, "replay" if parent_id is not None else None)
 
 
 def main() -> int:

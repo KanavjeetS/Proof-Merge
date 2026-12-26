@@ -7,6 +7,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Literal
 
+from packages.core.admission import AdmissionSpec, make_receipt
 from packages.core.canonical import MAX_JSON_BYTES, SCHEMA, digest, parse_json_object
 from packages.core.evidence import evaluate, parse_evidence
 from packages.core.fields import ContractError
@@ -81,6 +82,7 @@ class Request:
     intervention: str | None = None
     mode: CompareMode = "merge_base"
     verifies: dict | None = None
+    admission: AdmissionSpec | None = None
 
 
 class Prepared:
@@ -141,6 +143,13 @@ class Prepared:
         }
         if request.verifies:
             self.manifest["verifies"] = request.verifies
+        if request.admission is not None:
+            licence = request.admission.source_licence
+            for side, source in (("base", self.base), ("head", self.head)):
+                actual = source.files.get(licence["path"])
+                if actual is None or hashlib.sha256(actual).hexdigest() != licence[f"{side}_sha256"]:
+                    raise ContractError(f"Benchmark admission {side} licence evidence mismatch")
+            self.manifest["admission"] = make_receipt(request.admission, self.manifest)
 
     def descriptor(self) -> dict:
         """Describe only the selected cases, so a partial selection has matching coverage."""
@@ -186,11 +195,14 @@ class Prepared:
 def compare_revisions(
     request: Request, driver: DockerDriver, stop: threading.Event | None = None,
     progress: Callable[[str], None] = lambda _: None, *, record_terminal: bool = False,
+    validate_pins: Callable[[dict], None] | None = None,
 ) -> dict:
     """Run one comparison and return its manifest, report and evidence."""
     progress("Pinning revisions and preparing the runner image")
     driver.sweep()
     prepared = Prepared(request, driver)
+    if validate_pins is not None:
+        validate_pins(prepared.manifest)
     progress(f"Measuring {len(prepared.cases)} cases in three fresh pairs")
     comparison_digest = digest(prepared.manifest)
     try:

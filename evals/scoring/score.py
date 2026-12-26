@@ -9,6 +9,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from fractions import Fraction
 
+from packages.core.admission import make_receipt
 from packages.core.canonical import SCHEMA, digest
 from packages.core.evidence import Evidence, evaluate, parse_evidence
 from packages.core.policy import parse_policy
@@ -16,11 +17,13 @@ from packages.core.workload import Descriptor, parse_descriptor
 
 from .registry import (
     CLEAN_STRATUM,
+    COMPATIBLE_LICENCES,
     FAILURE_STRATA,
     PROPOSED_HOLDOUT,
     Benchmark,
     Case,
     Claim,
+    admission_spec,
 )
 from .statistics import ratio, wilson
 
@@ -47,11 +50,14 @@ class CaseRun:
     claims: frozenset[Claim]
     components: tuple[str, ...]
     failure_mode: str | None = None
+    replay_verified: bool = False
 
 
-def case_runs(artifact: dict, benchmark: Benchmark) -> list[CaseRun]:
+def case_runs(artifact: dict, benchmark: Benchmark, *, replay_verified: bool = False) -> list[CaseRun]:
     """Recompute verdicts from a run's raw observations and check it used the frozen inputs."""
     manifest, policy = artifact["manifest"], artifact["policy"]
+    if "verifies" in manifest:
+        raise ValueError("Patch verification is not benchmark evidence")
     budgets = parse_policy(policy)
     if not digest(policy) == manifest.get("policy_sha256") == benchmark.policy_sha256:
         raise ValueError(f"run {artifact['id']} used a policy other than the frozen one")
@@ -79,7 +85,7 @@ def case_runs(artifact: dict, benchmark: Benchmark) -> list[CaseRun]:
                 raise ValueError(f"the policy disagrees with the frozen thresholds for {name}")
         # A comparison-wide terminal receipt cannot prove distinct failure exercises for a whole batch.
         terminal = evidence.terminal if len(evidence.cases) == 1 else "batch_interrupted" if evidence.terminal else None
-        results.append(_case_run(name, case, report, terminal))
+        results.append(_case_run(name, case, report, terminal, replay_verified))
     return results
 
 
@@ -123,6 +129,13 @@ def _check_provenance(
             raise ValueError(f"telemetry differs from the frozen record for {name}")
         if (name in workload.holdout) != (case.split == "holdout"):
             raise ValueError(f"split differs from the frozen record for {name}")
+        receipt = manifest.get("admission")
+        if case.supported and (case.split == "holdout" or receipt is not None):
+            if receipt is None:
+                raise ValueError(f"{name} lacks the required benchmark admission receipt")
+            expected_receipt = make_receipt(admission_spec(benchmark, case), manifest)
+            if digest(receipt) != digest(expected_receipt):
+                raise ValueError(f"{name} benchmark admission receipt differs from frozen inputs")
     if manifest["mode"] == "bundled-lab" and workload.kind == "bundled-lab":
         runtime = manifest["runtime"]
         expected_env = {"lab": runtime["lab_version"], "python": runtime["python"],
@@ -141,7 +154,7 @@ def _check_provenance(
         raise ValueError("observed runtime environment differs from the manifest")
 
 
-def _case_run(name: str, case: Case | None, report: dict, terminal: str | None) -> CaseRun:
+def _case_run(name: str, case: Case | None, report: dict, terminal: str | None, replay_verified: bool) -> CaseRun:
     findings = [item for item in report["findings"] if item["case"] == name]
     decided = {
         item["metric"] for item in report["measurements"] if item["case"] == name and item["decision"] != "inconclusive"
@@ -165,7 +178,7 @@ def _case_run(name: str, case: Case | None, report: dict, terminal: str | None) 
         for gap in report["missingness"]
     )
     failure_mode = terminal or ("missing_data" if verdict == "inconclusive" and missing_data else None)
-    return CaseRun(name, verdict, claims, components, failure_mode)
+    return CaseRun(name, verdict, claims, components, failure_mode, replay_verified)
 
 
 def score(benchmark: Benchmark, split: str, runs: Iterable[list[CaseRun]]) -> dict:
@@ -192,6 +205,8 @@ def score(benchmark: Benchmark, split: str, runs: Iterable[list[CaseRun]]) -> di
     fault_families = {label.bug_family for label in benchmark.labels.values() if label.findings}
     control_families: set[str] = set()
     flagged_families: set[str] = set()
+    family_pairs: dict[str, set[tuple[str, ...]]] = {}
+    fault_pairs = {_revision_pair(benchmark.cases[name]) for name, label in benchmark.labels.items() if label.findings}
     strata: Counter[str] = Counter()
 
     for name, case in sorted(cases.items()):
@@ -232,7 +247,7 @@ def score(benchmark: Benchmark, split: str, runs: Iterable[list[CaseRun]]) -> di
         if not conflicting:
             tally["true_claims"] += len(claims & label.findings)
         tally["labelled_claims"] += len(label.findings)
-        if len(results) > 1:
+        if len(results) > 1 and any(result.replay_verified for result in results):
             every = frozenset.intersection(*(result.claims for result in results))
             tally["replayed_claims"] += len(claims)
             tally["reproduced_claims"] += len(every)
@@ -252,8 +267,10 @@ def score(benchmark: Benchmark, split: str, runs: Iterable[list[CaseRun]]) -> di
             flagged = results[0].verdict == "fail"
             tally["resolved_controls"] += 1
             tally["false_positives"] += flagged
-            if label.bug_family not in fault_families:
+            if (label.bug_family not in fault_families
+                    and (split != "holdout" or _revision_pair(case) not in fault_pairs)):
                 control_families.add(label.bug_family)
+                family_pairs.setdefault(label.bug_family, set()).add(_revision_pair(case))
                 if flagged:
                     flagged_families.add(label.bug_family)
         else:
@@ -279,10 +296,15 @@ def score(benchmark: Benchmark, split: str, runs: Iterable[list[CaseRun]]) -> di
     if tally["unreplayed_claims"]:
         gates["reproducibility"]["status"] = "undefined"
 
-    interval = wilson(len(flagged_families), len(control_families))
+    # A curator may not inflate independent controls by renaming cases or reversing
+    # the same revision pair. Connected family/pair groups each count once.
+    grouped_controls = _control_groups(family_pairs) if split == "holdout" else [{f} for f in control_families]
+    independent = len(grouped_controls)
+    flagged_groups = sum(bool(group & flagged_families) for group in grouped_controls)
+    interval = wilson(flagged_groups, independent)
     blockers = []
-    if len(control_families) < MINIMUM_CONTROLS:
-        blockers.append(f"{len(control_families)} independent clean controls, {MINIMUM_CONTROLS} required")
+    if independent < MINIMUM_CONTROLS:
+        blockers.append(f"{independent} independent clean controls, {MINIMUM_CONTROLS} required")
     if tally["incomplete_controls"]:
         blockers.append(f"{tally['incomplete_controls']} required controls are unresolved")
     if interval is None or interval[1] >= ENFORCEMENT_BOUND:
@@ -297,8 +319,12 @@ def score(benchmark: Benchmark, split: str, runs: Iterable[list[CaseRun]]) -> di
         blockers.append("every registered failure-mode case must execute and abstain")
     if "false_pass" in failure_modes.values():
         blockers.append("a missing-data, cancelled or failed-run case passed")
-    if split == "holdout" and any(c.supported and c.runtime_sha256 is None for c in cases.values()):
-        blockers.append("supported holdout cases require preregistered runtime digests")
+    if split == "holdout":
+        if any(c.supported and c.runtime_sha256 is None for c in cases.values()):
+            blockers.append("supported holdout cases require preregistered runtime digests")
+        if any(c.supported and (c.source_licence is None or c.licence not in COMPATIBLE_LICENCES)
+               for c in cases.values()):
+            blockers.append("supported holdout cases require frozen compatible source licence evidence")
     gate_status = "not_met" if blockers else "met"
     for metric, gate in gates.items():
         if gate["status"] != "met":
@@ -328,8 +354,8 @@ def score(benchmark: Benchmark, split: str, runs: Iterable[list[CaseRun]]) -> di
         "metrics": metrics,
         "gates": gates,
         "enforcement": {
-            "independent_controls": len(control_families),
-            "false_positive_controls": len(flagged_families),
+            "independent_controls": independent,
+            "false_positive_controls": flagged_groups,
             "wilson_95": None if interval is None else list(interval),
             "blockers": blockers,
         },
@@ -346,6 +372,27 @@ def score(benchmark: Benchmark, split: str, runs: Iterable[list[CaseRun]]) -> di
         "unmeasured_strata": [name for name in (*PROPOSED_HOLDOUT, *FAILURE_STRATA) if not strata[name]],
     }
 
+
+
+def _revision_pair(case: Case) -> tuple[str, ...]:
+    # The immutable commit IDs identify the content even through a different clone name.
+    return tuple(sorted((case.base, case.head)))
+
+
+def _control_groups(families: dict[str, set[tuple[str, ...]]]) -> list[set[str]]:
+    """Collapse connected family/revision-pair groups, conservatively handling overlaps."""
+    groups: list[tuple[set[str], set[tuple[str, ...]]]] = []
+    for name, pairs in families.items():
+        names, merged = {name}, set(pairs)
+        unmatched = []
+        for members, revisions in groups:
+            if merged & revisions:
+                names.update(members)
+                merged.update(revisions)
+            else:
+                unmatched.append((members, revisions))
+        groups = [*unmatched, (names, merged)]
+    return [members for members, _ in groups]
 
 def exit_code(card: dict) -> int:
     """0 when every gate is met, 1 when any is not met, otherwise 2 for undefined."""

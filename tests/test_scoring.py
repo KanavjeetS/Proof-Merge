@@ -5,12 +5,13 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from uuid import uuid4
 
 from evals.scoring import lab
 from evals.scoring.__main__ import main
 from evals.scoring.registry import FAILURE_STRATA, Claim, freeze_entry, parse_benchmark, runner_view
 from evals.scoring.score import CaseRun, case_runs, exit_code, score
-from packages.cli.artifacts import load_run
+from packages.cli.artifacts import load_run, save_run
 from packages.core.canonical import digest
 from packages.core.policy import DEFAULT_POLICY, MODEL_ATTEMPTS, ORACLE_FAILURES, SQL_READS
 
@@ -26,7 +27,9 @@ def documents(*specs):
         fault = stratum not in ("clean_control", "missing_data", "cancelled", "failed_run")
         verdict = "fail" if fault else "pass" if stratum == "clean_control" else "inconclusive"
         cases.append({
-            "id": name, "repository": "synthetic", "licence": "internal", "revisions": {"base": "a", "head": "b"},
+            "id": name, "repository": "synthetic", "licence": "MIT",
+            "revisions": {"base": digest([name, "base"]), "head": digest([name, "head"])},
+            "source_licence": {"path": "LICENSE", "base_sha256": "0" * 64, "head_sha256": "0" * 64},
             "seed": 1, "runtime_sha256": "0" * 64, "fixture_sha256": "0" * 64, "environment": {"database": "sqlite"}, "oracle": "http 1",
             "required_telemetry": [SQL_READS], "thresholds": {SQL_READS: {"maximum": 3, "minimum_increase": 2}},
             "split": "holdout", "supported": True, **overrides.get("case", {}),
@@ -51,7 +54,7 @@ def benchmark(*specs):
 
 
 def flagged(name, *components, claims=(MORE_SQL,)):
-    return CaseRun(name, "fail", frozenset(claims), components or ("SELECT items",))
+    return CaseRun(name, "fail", frozenset(claims), components or ("SELECT items",), replay_verified=True)
 
 
 def clean(name, verdict="pass", mode=None):
@@ -204,6 +207,28 @@ class ScoringTests(unittest.TestCase):
         self.assertEqual(card["enforcement"]["independent_controls"], 1)
 
 
+    def test_renamed_reversed_pairs_never_inflate_holdout_controls(self):
+        one = {"base": "A", "head": "B"}
+        reversed_pair = {"base": "B", "head": "A"}
+        fault = {"base": "C", "head": "D"}
+        frozen = benchmark(
+            ("a", "clean_control", {"case": {"revisions": one}}),
+            ("b", "clean_control", {"case": {"revisions": reversed_pair}}),
+            ("c", "clean_control", {"case": {"revisions": fault}}),
+            ("defect", "query_growth", {"case": {"revisions": fault}}),
+        )
+        card = score(frozen, "holdout", [[clean("a"), flagged("b"), clean("c"), flagged("defect")]])
+        self.assertEqual(card["enforcement"]["independent_controls"], 1)
+        self.assertEqual(card["enforcement"]["false_positive_controls"], 1)
+
+    def test_holdout_source_licence_is_required_for_enforcement(self):
+        registry, labels = documents(("ok", "clean_control"))
+        registry["cases"][0].pop("source_licence")
+        card = score(parse_benchmark(registry, labels), "holdout", [[clean("ok")]])
+        self.assertIn("supported holdout cases require frozen compatible source licence evidence",
+                      card["enforcement"]["blockers"])
+
+
 class RegistryTests(unittest.TestCase):
     def setUp(self):
         self.registry, self.labels = documents(("hit", "query_growth"), ("ok", "clean_control"))
@@ -285,6 +310,39 @@ class CliTests(unittest.TestCase):
             {name for name, gate in card["gates"].items() if gate["status"] != "met"}, {"enforcement"}
         )
         self.assertIn("retry_amplification", card["unmeasured_strata"])
+
+    def test_unlinked_repeats_do_not_establish_reproducibility(self):
+        results = self.root / uuid4().hex
+        lab.run_once(results, None)
+        lab.run_once(results, None)
+        code, out, _ = self.invoke(results=results, extra=("--format", "json"))
+        self.assertEqual(code, 1)
+        card = json.loads(out)
+        self.assertEqual(card["gates"]["reproducibility"]["status"], "undefined")
+        self.assertEqual(card["unreplayed_claims"], 5)
+
+    def test_replay_requires_stored_acyclic_matching_parent(self):
+        for failure in ("missing", "cycle", "drift"):
+            with self.subTest(failure=failure):
+                results = self.root / uuid4().hex
+                original = copy.deepcopy(self.artifact)
+                original["id"] = str(uuid4())
+                child = copy.deepcopy(original)
+                child.update(id=str(uuid4()), parent_id=original["id"], parent_kind="replay")
+                if failure == "missing":
+                    pass
+                elif failure == "cycle":
+                    original["parent_id"] = child["id"]
+                    original["parent_kind"] = "replay"
+                    save_run(results, original)
+                else:
+                    save_run(results, original)
+                    child["manifest"]["runtime"]["source_sha256"] = "f" * 64
+                    child["comparison_sha256"] = child["evidence"]["comparison_digest"] = digest(child["manifest"])
+                save_run(results, child)
+                code, _, err = self.invoke(results=results)
+                self.assertEqual(code, 3)
+                self.assertIn({"missing": "no stored parent", "cycle": "cycle", "drift": "different pinned"}[failure], err)
 
     def test_frozen_inputs(self):
         ledger = json.loads((lab.REGISTRY / "frozen.json").read_text())

@@ -12,10 +12,12 @@ from evals.scoring.__main__ import score_directory
 from evals.scoring.registry import parse_benchmark
 from evals.scoring.score import case_runs
 from packages.cli.__main__ import main as cli
-from packages.cli.artifacts import load_run
+from packages.cli.artifacts import load_run, save_run
+from packages.cli.render import render_markdown
 from packages.core.canonical import digest
 from packages.core.evidence import parse_evidence
 from packages.core.policy import DEFAULT_POLICY, ORACLE_FAILURES, SQL_READS
+from packages.core.replay import check_replay_identity
 from services.runner.comparison import MAX_FIXTURE_BYTES, Request, compare_revisions, load_bundle
 from services.runner.dependencies import parse_lock
 from services.runner.docker_driver import DATABASE_IMAGE, GuestError, GuestStopped
@@ -119,3 +121,71 @@ class RevisionScoringTests(unittest.TestCase):
         drift["evidence"]["comparison_digest"] = drift["comparison_sha256"] = digest(drift["manifest"])
         with self.assertRaisesRegex(ValueError, "runtime identity"):
             case_runs(drift, frozen_case)
+
+    def test_pinned_replay_guard_runs_before_the_guest(self):
+        with tempfile.TemporaryDirectory() as directory:
+            repo = Path(directory) / "fixture"
+            ids = reference_repository(repo)
+            bundle = load_bundle(BUNDLE)
+            guest = ScriptedGuest()
+            request = Request(repo, ids["base"], ids["head"], DEFAULT_POLICY, bundle, ("orders-1",), mode="explicit")
+            result = compare_revisions(request, guest)
+            original = copy.deepcopy(result["manifest"])
+            original["interventions"] = [{"key": "not-the-original"}]
+            with patch.object(guest, "arm", side_effect=AssertionError("must not launch")):
+                with self.assertRaisesRegex(ValueError, "different pinned"):
+                    compare_revisions(request, guest, validate_pins=lambda manifest: check_replay_identity(original, manifest))
+
+    def test_patch_and_patch_descendant_are_not_benchmark_replays(self):
+        with tempfile.TemporaryDirectory() as directory:
+            parent = Path(directory)
+            repo, results = parent / "repo", parent / "results"
+            ids = reference_repository(repo)
+            guest = ScriptedGuest()
+            guest.behaviour = lambda *_: {"reads": lambda _case: 12 if len(guest.started) % 6 in (0, 2, 3) else 1}
+            args = ["--repo", str(repo), "--workload", str(BUNDLE)]
+
+            def call(*argv):
+                with patch("services.runner.docker_driver.DockerDriver", return_value=guest), redirect_stdout(io.StringIO()) as out, redirect_stderr(io.StringIO()) as err:
+                    rc = cli(["--runs-dir", str(results), *argv, *args])
+                return rc, out.getvalue(), err.getvalue()
+
+            rc, summary, _ = call("compare", "--base", ids["base"], "--head", ids["head"], "--case", "orders-1")
+            self.assertEqual(rc, 1)
+            original_id = summary.split()[1]
+            original = load_run(results, original_id)
+            guest.behaviour = lambda *_: {}
+            rc, summary, error = call("verify-patch", original_id, "--head", ids["fixed"])
+            self.assertEqual(rc, 0, error)
+            patch_id = summary.split()[1]
+            verified = load_run(results, patch_id)
+            self.assertEqual(verified["parent_kind"], "patch")
+            self.assertIn("(patch)", render_markdown(verified))
+            rc, summary, error = call("replay", patch_id, "--case", "orders-1")
+            self.assertEqual(rc, 0, error)
+            repeat_id = summary.split()[1]
+            self.assertEqual(load_run(results, repeat_id)["parent_kind"], "replay")
+            registry, labels = documents(("orders-1", "query_growth"))
+            c = registry["cases"][0]
+            c.update(original["manifest"]["case_provenance"]["orders-1"], repository=original["manifest"]["repository"],
+                     revisions={"base": ids["base"], "head": ids["head"]}, split="development",
+                     required_telemetry=[SQL_READS, ORACLE_FAILURES], runtime_sha256=digest(original["manifest"]["runner"]))
+            c["thresholds"][ORACLE_FAILURES] = {"maximum": 0, "minimum_increase": 1}
+            frozen = parse_benchmark(registry, labels)
+            card = score_directory(frozen, results, "development")
+            self.assertEqual(card["excluded_patch_runs"], sorted([patch_id, repeat_id]))
+            self.assertEqual(card["runs"], 1)
+            self.assertEqual(card["unreplayed_claims"], 1)
+            # Older schema-1 receipts omitted parent_kind; infer from the existing patch manifest.
+            legacy = parent / "legacy"
+            for run_id in (original_id, patch_id, repeat_id):
+                artifact = load_run(results, run_id)
+                artifact.pop("parent_kind")
+                save_run(legacy, artifact)
+            self.assertEqual(score_directory(frozen, legacy, "development")["excluded_patch_runs"], sorted([patch_id, repeat_id]))
+            # A recomputed outer envelope cannot turn a patch check into an exact replay.
+            bad = parent / "bad"
+            save_run(bad, original)
+            save_run(bad, {**verified, "parent_kind": "replay"})
+            with self.assertRaisesRegex(ValueError, "lineage kind"):
+                score_directory(frozen, bad, "development")

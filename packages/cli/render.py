@@ -3,6 +3,7 @@
 import json
 
 from packages.core.policy import parse_policy
+from packages.core.replay import lineage_kind
 
 
 def _cell(value: object) -> str:
@@ -25,7 +26,7 @@ def render_markdown(artifact: dict) -> str:
         f"- Coverage: {coverage['observed']} of {coverage['required']} required measurements",
     ]
     if artifact["parent_id"]:
-        lines.append(f"- Follows run: `{artifact['parent_id']}`")
+        lines.append(f"- Follows run: `{artifact['parent_id']}` ({lineage_kind(artifact)})")
     usage = report["usage"]["head"]
     if usage["attempts"]:
         spend = "unknown" if usage["total_nano_usd"] is None else f"{usage['total_nano_usd']} nano-USD (estimated)"
@@ -46,6 +47,15 @@ def render_markdown(artifact: dict) -> str:
                   "", "| Case | Fixture SHA-256 | Fixed input seed | Oracle |", "| --- | --- | ---: | --- |"]
         for name, item in sorted(provenance.items()):
             lines.append(f"| {_cell(name)} | `{item['fixture_sha256']}` | {item['seed']} | {_cell(item['oracle'])} |")
+    if admission := manifest.get("admission"):
+        spec = admission["spec"]
+        lines += ["", "## Benchmark admission", "",
+                  f"- Frozen registry digest: `{spec['registry_sha256']}`",
+                  f"- Frozen case digest: `{spec['case_sha256']}`",
+                  f"- Reviewed source licence: {_cell(spec['licence'])}",
+                  f"- Pinned base licence digest: `{spec['source_licence']['base_sha256']}`",
+                  f"- Pinned head licence digest: `{spec['source_licence']['head_sha256']}`",
+                  "- Admission is a digest-bound consistency receipt, not signed execution or VM attestation."]
     if terminal := artifact["evidence"].get("terminal"):
         lines.append(f"\nTerminal receipt: **{terminal}**. No completed measurements.")
     for finding in report["findings"]:
