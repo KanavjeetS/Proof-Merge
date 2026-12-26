@@ -1,6 +1,6 @@
 # Disposable release and rollback rehearsal
 
-**Status: the helper-based CI rehearsal completed its runtime and cleanup checks, but receipt serialization failed. The receipt correction is unexecuted.** This is not a permanent staging environment, production rollout,
+**Status: exact-head disposable CI rehearsal passed, and the canonical receipt was independently reconstructed.** This is not a permanent staging environment, production rollout,
 real provider integration, external holdout, strict same-runtime benchmark or evidence of production readiness by itself.
 Existing controls stay advisory. The current public demo is a static snapshot, not the control-plane service.
 
@@ -77,8 +77,54 @@ with zero deliveries, and all four cleanup checks passed. But the final serializ
 16 KiB bound, so the job **failed** at `bounded evidence receipt` and no reconstructable receipt or full digest was
 emitted. Logged runtime checks are useful partial observations, not a passing complete receipt-bound rehearsal.
 The new bounded serializer retains all labels without loss and raises the complete receipt limit to 32 KiB, without
-changing the runtime/security checks or individual chunk size. A new successful exact-head job and independently
-reconstructed receipt are still required.
+changing the runtime/security checks or individual chunk size.
+
+The [third run and job](https://github.com/KanavjeetS/Proof-Merge/actions/runs/51979634795/job/160712870906)
+succeeded on candidate commit `46b4c3d1c46a6b25df163fcdb96cbaf13efff952`, Git tree
+`47eaf2d5439ac9030ebd372af27c1ccb9852c11e`, run 51979634795, attempt 1. The separate public job log was
+reconstructed offline: 26 chunks, 19,167 canonical bytes, full SHA-256
+`6a8d6c599812ed430140e6db7a600124f45eddfc0cdc2ffbdd21ae8e9590956c`. All 341 canonical check labels
+matched the timestamped job log in order (345 logged `ok` lines, including three initial authorization checks
+and the final success marker). The actual baseline/candidate/rollback runtime and helper/container/DB/volume
+identities, advisory reports, three normal authenticated artifact downloads, late evidence rejection,
+cancellation, five final outbox intents without delivery and all four cleanup checks are recorded in the
+[exact canonical receipt](disposable-release-rollback-receipt-51979634795.json).
+The retained file contains public revision/run identifiers, generated disposable fixture infrastructure
+identities, hashes, durations, and generic check labels only; no fixture tokens, raw input/output, secrets,
+tenant identifiers, or mounted host paths. The raw job log is not committed.
+
+### Offline verification
+
+Retrieve the original timestamped raw text for the specific successful job through GitHub Actions (the
+[raw job logs endpoint](https://docs.github.com/en/rest/actions/workflow-jobs#download-job-logs-for-a-workflow-run-job)).
+Independently confirm the job status, candidate SHA/tree, run ID and attempt from GitHub metadata. From the repo root,
+verify that exact log and optionally write the recovered canonical bytes to a new file:
+
+```sh
+python -m tools.verify_staging_receipt rollback-job.log \
+  --commit 46b4c3d1c46a6b25df163fcdb96cbaf13efff952 \
+  --tree 47eaf2d5439ac9030ebd372af27c1ccb9852c11e \
+  --run-id 51979634795 --attempt 1 \
+  --expected-sha256 6a8d6c599812ed430140e6db7a600124f45eddfc0cdc2ffbdd21ae8e9590956c \
+  --output verified-receipt.json
+cmp verified-receipt.json docs/disposable-release-rollback-receipt-51979634795.json
+```
+
+The standard-library verifier enforces the full/chunk byte limits, strict canonical base64 and JSON, sequential
+offsets, exact counts, chunk/full hashes and final success marker. It rejects missing/reordered/duplicate/extra
+markers, mismatched expected identities, check-label mismatch and inconsistent phase/persistence/fixture contracts.
+It requires the exact version-specific 341-label multiset derived from the reviewed driver, including the failed CSRF
+403, five 409 rejection checks, cancellation heartbeat, helper transfers, result/authorization status, five
+idempotent submissions, report-advisory/artifact counts and all phase/cleanup checks. Unknown, missing, duplicated or
+replaced assertions fail even when the caller consistently rehashes the complete log and receipt. The helper source
+is independently pinned to SHA-256 `8052fa870b4eef969f332e0a5d625bb45a77f794e685367b15076203cf65cfaf` from
+the reviewed candidate helper bytes; a new driver or helper requires a reviewed verifier contract update.
+[Tests](../tests/test_verify_staging_receipt.py) validate the retained actual receipt and use synthetic timestamped
+logs for adversarial cases; these do not rerun Docker. This detects transport/contract inconsistency, not signed
+provider attestation: an attacker able to fabricate a whole log and new hashes could fabricate assertions.
+Always obtain the log and status independently. The successful result is a disposable rehearsal of a single tested
+revision, not a persistent deployment, real production rollback, independent holdout, arbitrary-code security
+certification, or the separate strict hosted-fixture acceptance gate.
 
 No public hostname, production credentials, real providers, persistent service or production alias is changed. The
 existing strict hosted fixture, separate restore and guest containment gates are not replaced. A truly independent
