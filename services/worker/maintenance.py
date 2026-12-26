@@ -15,11 +15,10 @@ from services.common.database import organization
 from services.common.evidence_store import EvidenceStore
 
 from .completion import fail_run
-from .leases import Lease, lock_organization
+from .leases import RUN_DEADLINE_SECONDS, Lease, lock_organization
 from .retention import prune_runs
 
 BATCH = 100
-DEADLINE_SECONDS = 15 * 60
 ORPHAN_AGE_SECONDS = 3600
 SESSION_GRACE_DAYS = 7
 AUDIT_DAYS = 180
@@ -34,10 +33,12 @@ _EXPIRED = text("""
     ORDER BY lease_expires_at LIMIT :batch
 """)
 _OVERDUE = text("""
-    SELECT repo_id, id AS run_id, comparison_id FROM proofmerge.runs
-    WHERE org_id = :org_id AND state IN ('leased', 'running', 'analyzing')
-      AND started_at <= clock_timestamp() - make_interval(secs => :deadline)
-    ORDER BY started_at LIMIT :batch
+    SELECT repo_id, id AS run_id, comparison_id, cancel_requested_at IS NOT NULL AS cancelled
+    FROM proofmerge.runs
+    WHERE org_id = :org_id
+      AND (state IN ('leased', 'running', 'analyzing') OR (state = 'queued' AND started_at IS NOT NULL))
+      AND COALESCE(started_at, created_at) <= clock_timestamp() - make_interval(secs => :deadline)
+    ORDER BY COALESCE(started_at, created_at) LIMIT :batch
     FOR UPDATE SKIP LOCKED
 """)
 _CANCELLABLE = text("""
@@ -122,12 +123,15 @@ class Maintenance:
         return len(rows)
 
     def enforce_deadline(self) -> int:
-        """A heartbeat keeps a lease alive but cannot extend the comparison deadline."""
+        """End any overdue active or requeued run; claim and completion enforce the same budget."""
         with organization(self.engine, self.org_id) as connection:
             lock_organization(connection, self.org_id)
-            rows = self._select(connection, _OVERDUE, deadline=DEADLINE_SECONDS)
+            rows = self._select(connection, _OVERDUE, deadline=RUN_DEADLINE_SECONDS)
             for row in rows:
-                self._end(connection, row, "failed", "inconclusive", "deadline_exceeded")
+                if row["cancelled"]:
+                    self._end(connection, row, "cancelled", None, "cancel_requested")
+                else:
+                    self._end(connection, row, "failed", "inconclusive", "deadline_exceeded")
         return len(rows)
 
     def reclaim_leases(self) -> int:
