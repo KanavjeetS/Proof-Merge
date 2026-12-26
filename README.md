@@ -78,8 +78,9 @@ dashboard. Checks are advisory until a repository owner turns on enforcement. Se
 
 ## Status
 
-This is a release candidate that has not run against live GitHub or in a hosted account. It has not been scored on an
-independent benchmark either, so keep checks advisory. The [delivery plan](plan.md) lists what is verified and what is open.
+This is a release candidate, not an independently validated, hosted control-plane deployment. It has not been scored on an
+independent benchmark, so keep checks advisory. The [delivery plan](plan.md) lists what is verified and what is open.
+The [disposable release/rollback rehearsal](docs/disposable-release-rollback.md) is a CI experiment, not a production rollout.
 
 ## More
 
