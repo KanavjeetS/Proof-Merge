@@ -139,3 +139,6 @@ Each PR records requirement IDs, scope, exact test commands and outcomes, outsta
 - Hosted Docker revision execution is an explicit per-repository trust decision; no VM isolation has been demonstrated.
 - Release acceptance and migration are documented in [evaluation](docs/evaluation.md) and
   [the boundary decision](docs/decisions/0002-guest-boundary.md).
+
+
+- Owned-fixture image follow-up: run 51944785837 rejected six different application image IDs. Keep the failed aggregate as negative evidence. Test the normalized overlay and deterministic local OCI archive on a fresh set of six hosted arms; do not promote until all actual IDs agree and aggregation passes. This is separate from independent holdout and production gates.

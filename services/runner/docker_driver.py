@@ -6,6 +6,7 @@ anything that an interrupted supervisor could not.
 
 import hashlib
 import json
+import logging
 import os
 import secrets
 import struct
@@ -19,6 +20,7 @@ from pathlib import Path
 from queue import Empty, Queue
 
 from .dependencies import canonical_name
+from .fixture_image import assemble_image
 
 ROOT = Path(__file__).resolve().parents[2]
 BASE_IMAGE = "python:3.11-slim-bookworm@sha256:239247b4474bd06f64928957080b8b3f0e6b889288c1d1c9cbe77ad489628254"
@@ -176,33 +178,51 @@ class DockerDriver:
         self.check()
         fingerprint = hashlib.sha256(BASE_IMAGE.encode())
         if self._reproducible:
-            fingerprint.update(b"\0buildkit-reproducible-v1")
+            fingerprint.update(b"\0owned-overlay-image-v2")
         for directory in _IMAGE_INPUTS:
             for path in sorted((ROOT / directory).rglob("*")):
                 if path.is_file() and path.suffix != ".pyc":
                     fingerprint.update(path.relative_to(ROOT).as_posix().encode() + b"\0")
                     fingerprint.update(path.read_bytes().replace(b"\r\n", b"\n"))
         tag = f"proofmerge-runner:{fingerprint.hexdigest()[:20]}"
-        try:
-            self._image = self.docker("image", "inspect", tag, "--format", "{{.Id}}")
-        except GuestError:
-            if self._reproducible:
-                # Separate CI jobs must independently reproduce the identical local image ID.
-                # If the builder cannot normalize timestamps, fail rather than relaxing identity.
-                self.docker(
-                    "buildx", "build", "-q", "-t", tag, "-f", str(ROOT / "services/runner/image/Dockerfile"),
-                    "--platform", "linux/amd64", "--provenance=false", "--sbom=false",
-                    "--build-arg", f"BASE={BASE_IMAGE}", "--build-arg", "SOURCE_DATE_EPOCH=0",
-                    "--output", "type=docker,rewrite-timestamp=true", str(ROOT), timeout=DOWNLOAD_TIMEOUT,
-                )
-            else:
+        if self._reproducible:
+            # Never trust a pre-existing mutable tag in the hosted evidence path.
+            self._image = self._build_fixture_image(tag)
+        else:
+            try:
+                self._image = self.docker("image", "inspect", tag, "--format", "{{.Id}}")
+            except GuestError:
                 self.docker(
                     "build", "-q", "-t", tag, "-f", str(ROOT / "services/runner/image/Dockerfile"),
                     "--build-arg", f"BASE={BASE_IMAGE}", str(ROOT), timeout=DOWNLOAD_TIMEOUT,
                 )
-            self._image = self.docker("image", "inspect", tag, "--format", "{{.Id}}")
+                self._image = self.docker("image", "inspect", tag, "--format", "{{.Id}}")
         self._warm_database()
         return self._image
+
+    def _build_fixture_image(self, tag: str) -> str:
+        """Assemble a complete local image; report the daemon-inspected ID, never an input fingerprint."""
+        self.docker("pull", "--platform=linux/amd64", "-q", BASE_IMAGE, timeout=DOWNLOAD_TIMEOUT)
+        base_id, layers = self.docker("image", "inspect", "--platform=linux/amd64", BASE_IMAGE,
+                                      "--format", "{{.Id}} {{json .RootFS.Layers}}").split(" ", 1)
+        with tempfile.TemporaryDirectory(prefix="proofmerge-owned-image-") as directory:
+            workspace = Path(directory)
+            self.docker("image", "save", "--platform=linux/amd64", "-o", str(workspace / "base.tar"), BASE_IMAGE,
+                        timeout=DOWNLOAD_TIMEOUT)
+            self.docker("buildx", "build", "-q", "-f", str(ROOT / "services/runner/image/fixture.Dockerfile"),
+                        "--platform", "linux/amd64", "--build-arg", f"BASE={BASE_IMAGE}", "--provenance=false",
+                        "--sbom=false", "--output", f"type=local,dest={workspace / 'stage'}", str(ROOT),
+                        timeout=DOWNLOAD_TIMEOUT)
+            archive = workspace / "fixture.tar"
+            identity = assemble_image(workspace / "base.tar", workspace / "stage/overlay.tar",
+                                      tag, base_id, json.loads(layers), archive)
+            self.docker("image", "load", "-q", "-i", str(archive), timeout=DOWNLOAD_TIMEOUT)
+            actual = self.docker("image", "inspect", tag, "--format", "{{.Id}}")
+            if not identity.owns(actual):
+                raise GuestError("fixture_image_mismatch", "Loaded fixture ID differs from assembled image")
+            logging.getLogger(__name__).warning("Owned fixture image: base=%s overlay=%s loaded=%s",
+                                                base_id, identity.layer, actual)
+            return actual
 
     def _warm_database(self) -> None:
         """Fetch the database image and start it once, so no measurement pays for either."""
