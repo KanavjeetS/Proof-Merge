@@ -12,7 +12,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from services.runner.fixture_image import assemble_image
+from services.runner.fixture_image import CONFIG_TYPES, INDEX_TYPES, MANIFEST_TYPES, assemble_image, fixture_base_pins
 
 TAG = "proofmerge-runner:" + "a" * 20
 PACK = Path(__file__).resolve().parents[1] / "services/runner/image/pack-owned-overlay.sh"
@@ -49,6 +49,34 @@ def sample_base(path, layer_name="old/layer.tar", *, env="PATH=/bin", engine="cl
 
 
 class FixtureImageTests(unittest.TestCase):
+    def test_registry_resolution_verifies_exact_bytes_and_unique_platform(self):
+        pin = "sha256:" + "a" * 64
+        child = json.dumps({"schemaVersion": 2, "mediaType": MANIFEST_TYPES[0], "config": {
+            "mediaType": CONFIG_TYPES[0], "digest": pin, "size": 13}}) + "\n"
+        desc = {"mediaType": MANIFEST_TYPES[0], "size": len(child), "digest": checksum(child.encode()),
+                "platform": {"os": "linux", "architecture": "amd64"}}
+        arm = {**desc, "platform": {"os": "linux", "architecture": "arm64"}}
+
+        def docs(entries):
+            raw = json.dumps({"schemaVersion": 2, "mediaType": INDEX_TYPES[0], "manifests": entries})
+            base = "python@" + checksum(raw.encode())
+            return base, {base: raw + "\n", "python@" + desc["digest"]: child + "\n"}
+
+        base, records = docs([arm, desc])
+        child_ref = "python@" + desc["digest"]
+        self.assertEqual(fixture_base_pins(base, records.__getitem__), (child_ref, pin))
+        for modified in ({**records, base: records[base].replace("arm64", "arm32")},
+                         {**records, child_ref: records[child_ref].replace(pin, "sha256:" + "e" * 64)}):
+            with self.assertRaisesRegex(ValueError, "pinned descriptor"):
+                fixture_base_pins(base, modified.__getitem__)
+        for entries in ([arm], [desc, desc]):
+            base, records = docs(entries)
+            with self.assertRaisesRegex(ValueError, "one exact"):
+                fixture_base_pins(base, records.__getitem__)
+        base, records = docs([{**desc, "size": len(child) + 5}])
+        with self.assertRaisesRegex(ValueError, "pinned descriptor"):
+            fixture_base_pins(base, records.__getitem__)
+
     def test_image_identity_and_content_survive_independent_base_exports(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

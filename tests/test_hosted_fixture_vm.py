@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 from packages.core.canonical import digest
 from packages.core.policy import MODEL_ATTEMPTS, SQL_READS
-from services.runner.docker_driver import BASE_IMAGE, DockerDriver, GuestError
+from services.runner.docker_driver import DockerDriver, GuestError
 from services.runner.fixture_image import ImageIdentity
 from tests.test_runner_supervisor import FakeDriver
 from tools.hosted_fixture_vm import (
@@ -139,32 +139,54 @@ class HostedFixtureTests(unittest.TestCase):
             assemble(envelopes, self.context)
 
     def test_owned_fixture_loads_and_inspects_locally_without_registry_upload(self):
-        driver = DockerDriver(reproducible=True)
         calls = []
-        fixture_id, base_id, layer = ("sha256:" + x * 64 for x in "123")
+        fixture_id, config, layer, manifest = ("sha256:" + x * 64 for x in "1234")
+        reference = "python@" + manifest
 
-        def fake_docker(*args, **kwargs):
-            calls.append(args)
-            return f'{base_id} ["{layer}"]' if BASE_IMAGE in args else fixture_id
+        for store_id in (config, manifest):
+            calls.clear()
 
-        with (patch.object(driver, "docker", side_effect=fake_docker), patch.object(driver, "check"),
-              patch.object(driver, "_warm_database"), patch("services.runner.docker_driver.assemble_image",
-                                                             return_value=ImageIdentity(fixture_id, fixture_id, fixture_id, layer)) as composed):
-            self.assertEqual(driver.image(), fixture_id)
-        self.assertEqual(composed.call_args.args[3:5], (base_id, [layer]))
-        self.assertIn("--platform=linux/amd64", calls[1])
-        self.assertEqual([call[:2] for call in calls[1:]], [("image", "inspect"), ("image", "save"),
-                         ("buildx", "build"), ("image", "load"), ("image", "inspect")])
-        self.assertNotIn("--push", calls[3])
-        self.assertIn(f"BASE={BASE_IMAGE}", calls[3])
+            def fake_docker(*args, store_id=store_id, **kwargs):
+                calls.append(args)
+                if args[:2] == ("image", "inspect") and any(x.startswith("--platform") for x in args):
+                    raise GuestError("docker_failed", "unknown flag: --platform (Docker 28.0)")
+                return f'linux/amd64 {store_id} ["{layer}"]' if reference in args else fixture_id
+
+            driver = DockerDriver(reproducible=True)
+            with (patch.object(driver, "docker", side_effect=fake_docker), patch.object(driver, "check"),
+                  patch.object(driver, "_warm_database"), patch("services.runner.docker_driver.fixture_base_pins",
+                                                               return_value=(reference, config)),
+                  patch("services.runner.docker_driver.assemble_image",
+                        return_value=ImageIdentity(fixture_id, fixture_id, fixture_id, layer)) as composed):
+                self.assertEqual(driver.image(), fixture_id)
+            self.assertEqual(composed.call_args.args[3:5], (config, [layer]))
+            self.assertIn("--platform=linux/amd64", calls[0])
+            self.assertTrue(all(reference in call for call in calls[:3]))
+            self.assertEqual([call[:2] for call in calls[1:]], [("image", "inspect"), ("image", "save"),
+                             ("buildx", "build"), ("image", "load"), ("image", "inspect")])
+            self.assertNotIn("--push", calls[3])
+            self.assertIn(f"BASE={reference}", calls[3])
+
+    def test_owned_fixture_rejects_wrong_daemon_platform_or_identity_before_build(self):
+        driver = DockerDriver(reproducible=True)
+        config = "sha256:" + "1" * 64
+        for platform, image_id in (("linux/arm64", config), ("linux/amd64", "sha256:" + "e" * 64)):
+            with (patch.object(driver, "docker", return_value=f"{platform} {image_id} []") as docker,
+                  patch("services.runner.docker_driver.fixture_base_pins", return_value=("python@sha256:" + "2" * 64, config)),
+                  self.assertRaisesRegex(GuestError, "base platform or identity")):
+                driver._build_fixture_image("proofmerge-runner:" + "e" * 20)
+            self.assertEqual(docker.call_count, 2)
 
     def test_owned_fixture_rejects_unexpected_daemon_identity(self):
         driver = DockerDriver(reproducible=True)
+        reference, config = "python@sha256:" + "3" * 64, "sha256:" + "1" * 64
+
         def docker(*args, **kwargs):
-            return 'sha256:base ["layer"]' if BASE_IMAGE in args else "sha256:" + "a" * 64
+            return f'linux/amd64 {config} ["layer"]' if reference in args else "sha256:" + "a" * 64
 
         other = ImageIdentity(*("sha256:" + s * 64 for s in "bcde"))
         with (patch.object(driver, "docker", side_effect=docker),
+              patch("services.runner.docker_driver.fixture_base_pins", return_value=(reference, config)),
               patch("services.runner.docker_driver.assemble_image", return_value=other),
               self.assertRaisesRegex(GuestError, "Loaded fixture ID")):
             driver._build_fixture_image("proofmerge-runner:" + "e" * 20)

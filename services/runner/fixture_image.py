@@ -10,6 +10,7 @@ import json
 import re
 import tarfile
 import tempfile
+from collections.abc import Callable
 from pathlib import Path
 from typing import NamedTuple
 
@@ -92,6 +93,52 @@ def _base_layer(src: tarfile.TarFile, path: str, diff_id: str, dst: tarfile.TarF
         tmp.seek(0)
         dst.addfile(info, tmp)
     return _descriptor("layer", diff_id, size)
+
+
+INDEX_TYPES = ("application/vnd.oci.image.index.v1+json", "application/vnd.docker.distribution.manifest.list.v2+json")
+MANIFEST_TYPES = ("application/vnd.oci.image.manifest.v1+json", "application/vnd.docker.distribution.manifest.v2+json")
+CONFIG_TYPES = ("application/vnd.oci.image.config.v1+json", "application/vnd.docker.container.image.v1+json")
+
+
+def _pinned_json(raw: str, digest: str, types: tuple[str, ...], size: int | None = None) -> dict:
+    data = raw.encode("utf-8")
+    if not 0 < len(data) <= 1024 * 1024 + 1 or not SHA.fullmatch(digest):
+        raise ValueError("Invalid registry metadata bounds or digest")
+    # Some CLI versions append one line feed. Never normalize or reserialize the actual OCI document.
+    for candidate in (data, data.removesuffix(b"\n")):
+        if (size is None or len(candidate) == size) and "sha256:" + hashlib.sha256(candidate).hexdigest() == digest:
+            document = json.loads(candidate)
+            if isinstance(document, dict) and document.get("schemaVersion") == 2 and document.get("mediaType") in types:
+                return document
+    raise ValueError("Registry metadata does not match its pinned descriptor")
+
+
+def _descriptor_digest(descriptor: dict, types: tuple[str, ...]) -> str:
+    value = descriptor.get("digest")
+    if (descriptor.get("mediaType") not in types or not isinstance(value, str) or not SHA.fullmatch(value)
+            or type(descriptor.get("size")) is not int or not 0 < descriptor["size"] <= 1024 * 1024):
+        raise ValueError("Invalid pinned image descriptor")
+    return value
+
+
+def fixture_base_pins(base: str, read_raw: Callable[[str], str]) -> tuple[str, str]:
+    """Identify the exact Linux/amd64 manifest and config from the pinned multi-platform index."""
+    name, _, digest = base.partition("@")
+    if not SHA.fullmatch(digest):
+        raise ValueError("Fixture base must use a pinned registry digest")
+    index = _pinned_json(read_raw(base), digest, INDEX_TYPES)
+    matches = [entry for entry in index.get("manifests", []) if isinstance(entry, dict)
+               and entry.get("platform") == {"architecture": "amd64", "os": "linux"}]
+    if len(matches) != 1:
+        raise ValueError("Pinned index must contain one exact linux/amd64 platform")
+    selected = matches[0]
+    child = _descriptor_digest(selected, MANIFEST_TYPES)
+    reference = f"{name}@{child}"
+    manifest = _pinned_json(read_raw(reference), child, (selected["mediaType"],), selected["size"])
+    config = manifest.get("config")
+    if not isinstance(config, dict):
+        raise ValueError("Pinned manifest lacks a config descriptor")
+    return reference, _descriptor_digest(config, CONFIG_TYPES)
 
 
 def _verify_base_config(src: tarfile.TarFile, base_id: str, raw: bytes) -> None:
